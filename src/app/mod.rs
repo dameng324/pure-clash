@@ -7,7 +7,7 @@ use rust_i18n::t;
 use crate::{
     assets::{
         ICON_EYE, ICON_EYE_OFF, ICON_FILE_CODE, ICON_GIT_BRANCH, ICON_INFO, ICON_LAYOUT,
-        ICON_MESSAGE, ICON_SETTINGS,
+        ICON_MESSAGE, ICON_SETTINGS, ICON_TERMINAL,
     },
     config::{AppConfig, CustomListener, Language, LoadedConfig, ProfileMeta, TunStack},
     kernel::is_available,
@@ -62,6 +62,7 @@ mod header;
 mod overview;
 mod profiles;
 mod proxies;
+mod runtime_config;
 mod settings;
 mod shell;
 mod sidebar;
@@ -84,17 +85,19 @@ enum Page {
     Proxies,
     Connections,
     Profiles,
+    RuntimeConfig,
     Settings,
     About,
 }
 
 impl Page {
-    fn all() -> [Self; 5] {
+    fn all() -> [Self; 6] {
         [
             Self::Overview,
             Self::Proxies,
             Self::Connections,
             Self::Profiles,
+            Self::RuntimeConfig,
             Self::Settings,
         ]
     }
@@ -105,6 +108,7 @@ impl Page {
             Self::Proxies => tr("page.proxies"),
             Self::Connections => tr("page.connections"),
             Self::Profiles => tr("page.profiles"),
+            Self::RuntimeConfig => tr("page.runtime_config"),
             Self::Settings => tr("page.settings"),
             Self::About => tr("page.about"),
         }
@@ -116,10 +120,18 @@ impl Page {
             Self::Proxies => ICON_GIT_BRANCH,
             Self::Connections => ICON_MESSAGE,
             Self::Profiles => ICON_FILE_CODE,
+            Self::RuntimeConfig => ICON_TERMINAL,
             Self::Settings => ICON_SETTINGS,
             Self::About => ICON_INFO,
         }
     }
+}
+
+/// 正在用外部编辑器手动修改的配置文件目标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum EditedProfileTarget {
+    Builtin,
+    Profile { id: String, name: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +298,16 @@ pub(crate) struct PureClash {
     connections_failing: bool,
     /// controller 轮询到的活跃连接（按建立时间序）；内核停止时清空。
     connections: Vec<ConnectionItem>,
+    /// 连接页搜索框实体及其变更订阅。
+    connections_search: Entity<TextInput>,
+    _connections_search_observer: gpui::Subscription,
+    /// 连接页协议过滤、当前排序列与方向。
+    connections_network_filter: connections::ConnectionNetworkFilter,
+    connections_sort_key: connections::ConnectionSortKey,
+    connections_sort_dir: connections::SortDirection,
+    /// 是否暂停连接表刷新；开启时界面展示 `connections_paused_snapshot`。
+    connections_paused: bool,
+    connections_paused_snapshot: Vec<ConnectionItem>,
     /// 实时上传/下载速度与会话累计字节数；由相邻连接快照差分得出。
     traffic_down_speed: u64,
     traffic_up_speed: u64,
@@ -315,6 +337,10 @@ pub(crate) struct PureClash {
     /// 配置页后台任务忙态提示；非空时禁用相关操作。
     profile_busy: Option<String>,
     profile_error: Option<String>,
+    /// 手动编辑并一键应用成功后的短暂提示。
+    profile_success: Option<String>,
+    /// 已在外部默认编辑器打开、等待用户一键应用的目标配置。
+    pending_apply_profile: Option<EditedProfileTarget>,
     /// 正在自动更新的配置 id；与手动操作（profile_busy）互斥。
     /// 自动更新静默执行，不占用 profile_busy 以免打扰界面。
     auto_update_in_flight: Option<String>,
@@ -364,6 +390,15 @@ pub(crate) struct PureClash {
     listener_form_type: String,
     listener_form_allow_lan: bool,
     listener_form_rule: Option<String>,
+    /// 运行中配置页（`runtime.yaml`）状态与搜索框。
+    runtime_config_raw: String,
+    runtime_config_lines: Vec<runtime_config::HighlightedLine>,
+    runtime_config_error: Option<String>,
+    runtime_config_copied: bool,
+    runtime_config_copy_generation: u64,
+    runtime_config_visible_lines: usize,
+    runtime_config_search: Entity<TextInput>,
+    _runtime_config_search_observer: gpui::Subscription,
 }
 
 impl PureClash {
@@ -465,6 +500,13 @@ impl PureClash {
             cx.new(|cx| TextInput::new(t!("profiles.interval_placeholder"), cx));
         let listener_form_name = cx.new(|cx| TextInput::new(t!("settings.listener_name"), cx));
         let listener_form_port = cx.new(|cx| TextInput::new("7891", cx));
+        let connections_search =
+            cx.new(|cx| TextInput::new(t!("connections.search_placeholder"), cx));
+        let _connections_search_observer = cx.observe(&connections_search, |_, _, cx| cx.notify());
+        let runtime_config_search =
+            cx.new(|cx| TextInput::new(t!("runtime_config.search_placeholder"), cx));
+        let _runtime_config_search_observer =
+            cx.observe(&runtime_config_search, |_, _, cx| cx.notify());
         let profiles = config.profiles.clone();
         let (autostart_enabled, autostart_available) = match autostart_status() {
             Ok(AutoStartStatus::Enabled) => (true, true),
@@ -510,6 +552,13 @@ impl PureClash {
             runtime_state_failing: false,
             connections_failing: false,
             connections: Vec::new(),
+            connections_search,
+            _connections_search_observer,
+            connections_network_filter: connections::ConnectionNetworkFilter::default(),
+            connections_sort_key: connections::ConnectionSortKey::default(),
+            connections_sort_dir: connections::SortDirection::default(),
+            connections_paused: false,
+            connections_paused_snapshot: Vec::new(),
             traffic_down_speed: 0,
             traffic_up_speed: 0,
             traffic_history: std::collections::VecDeque::with_capacity(TRAFFIC_HISTORY_CAPACITY),
@@ -527,6 +576,8 @@ impl PureClash {
             profile_edit_url,
             profile_busy: None,
             profile_error: runtime_error,
+            profile_success: None,
+            pending_apply_profile: None,
             auto_update_in_flight: None,
             editing_profile_index: None,
             profile_form_interval,
@@ -553,6 +604,14 @@ impl PureClash {
             listener_form_type: "http".to_owned(),
             listener_form_allow_lan: false,
             listener_form_rule: None,
+            runtime_config_raw: String::new(),
+            runtime_config_lines: Vec::new(),
+            runtime_config_error: None,
+            runtime_config_copied: false,
+            runtime_config_copy_generation: 0,
+            runtime_config_visible_lines: runtime_config::RUNTIME_CONFIG_PAGE_SIZE,
+            runtime_config_search,
+            _runtime_config_search_observer,
         };
         // 开机即按上次记录的激活配置启动内核；失败时只在界面提示，不阻断打开。
         // 新 runtime 未经校验或未能原子提交时不得沿用磁盘上的旧文件启动。
@@ -632,6 +691,8 @@ impl PureClash {
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if page == Page::Settings {
             self.refresh_autostart_status();
+        } else if page == Page::RuntimeConfig {
+            self.reload_runtime_config_preview(cx);
         }
         self.page = page;
         cx.notify();
@@ -1150,9 +1211,15 @@ impl PureClash {
 
         // 更新结果文案绑定生成时的 locale，切换语言后清空以避免混合显示。
         self.geodata_status = None;
-        // 输入框占位文案在实体创建时固定，语言切换后按新 locale 重建。
+        // 输入框占位文案在实体创建时固定，语言切换后按新 locale 重建或更新占位。
         self.profile_form_name = cx.new(|cx| TextInput::new(t!("profiles.name_placeholder"), cx));
         self.profile_form_url = cx.new(|cx| TextInput::new(t!("profiles.url_placeholder"), cx));
+        self.connections_search.update(cx, |input, cx| {
+            input.set_placeholder(t!("connections.search_placeholder"), cx);
+        });
+        self.runtime_config_search.update(cx, |input, cx| {
+            input.set_placeholder(t!("runtime_config.search_placeholder"), cx);
+        });
         cx.notify();
     }
 
@@ -1795,12 +1862,170 @@ impl PureClash {
         self.connections.clear();
     }
 
+    /// 切换连接表列排序。
+    fn toggle_connections_sort(
+        &mut self,
+        clicked: connections::ConnectionSortKey,
+        cx: &mut Context<Self>,
+    ) {
+        let (key, dir) = connections::toggle_sort(
+            self.connections_sort_key,
+            self.connections_sort_dir,
+            clicked,
+        );
+        self.connections_sort_key = key;
+        self.connections_sort_dir = dir;
+        cx.notify();
+    }
+
+    fn set_connections_network_filter(
+        &mut self,
+        filter: connections::ConnectionNetworkFilter,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connections_network_filter != filter {
+            self.connections_network_filter = filter;
+            cx.notify();
+        }
+    }
+
+    fn toggle_connections_pause(&mut self, cx: &mut Context<Self>) {
+        self.connections_paused = !self.connections_paused;
+        if self.connections_paused {
+            self.connections_paused_snapshot = self.connections.clone();
+        } else {
+            self.connections_paused_snapshot.clear();
+        }
+        cx.notify();
+    }
+
+    fn clear_connections_search(&mut self, cx: &mut Context<Self>) {
+        self.connections_search
+            .update(cx, |input, cx| input.set_content(String::new(), cx));
+        cx.notify();
+    }
+
+    fn clear_connections_filters(&mut self, cx: &mut Context<Self>) {
+        self.connections_network_filter = connections::ConnectionNetworkFilter::All;
+        self.connections_search
+            .update(cx, |input, cx| input.set_content(String::new(), cx));
+        cx.notify();
+    }
+
+    /// 在系统文件管理器中打开指定目录（后台执行，避免阻塞 UI 线程）。
+    pub(super) fn open_directory_in_explorer(
+        &mut self,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::platform::open_directory(&path) })
+                .await;
+            if let Err(error) = result {
+                log_warn!("app", "打开目录失败：{error:#}");
+                let _ = this.update(cx, |this, cx| {
+                    this.integration_error = Some(concise_error(&format!("{error:#}"), 180));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 异步读取并高亮当前 `runtime.yaml`，供运行中配置页展示。
+    pub(super) fn reload_runtime_config_preview(&mut self, cx: &mut Context<Self>) {
+        let path = self.paths.runtime_mihomo_config_file.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if !path.is_file() {
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                    let raw = std::fs::read_to_string(&path)?;
+                    let highlighted = runtime_config::highlight_yaml(&raw);
+                    Ok(Some((raw, highlighted)))
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some((raw, lines))) => {
+                    this.runtime_config_raw = raw;
+                    this.runtime_config_lines = lines;
+                    this.runtime_config_error = None;
+                    this.runtime_config_visible_lines = runtime_config::RUNTIME_CONFIG_PAGE_SIZE;
+                    cx.notify();
+                }
+                Ok(None) => {
+                    this.runtime_config_raw.clear();
+                    this.runtime_config_lines.clear();
+                    this.runtime_config_error = None;
+                    this.runtime_config_visible_lines = runtime_config::RUNTIME_CONFIG_PAGE_SIZE;
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.runtime_config_raw.clear();
+                    this.runtime_config_lines.clear();
+                    this.runtime_config_error = Some(concise_error(&format!("{error:#}"), 180));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn copy_runtime_config(&mut self, cx: &mut Context<Self>) {
+        if self.runtime_config_raw.is_empty() {
+            return;
+        }
+        runtime_config::write_clipboard(self.runtime_config_raw.clone(), cx);
+        self.runtime_config_copied = true;
+        self.runtime_config_copy_generation = self.runtime_config_copy_generation.wrapping_add(1);
+        let generation = self.runtime_config_copy_generation;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.runtime_config_copy_generation == generation {
+                    this.runtime_config_copied = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_more_runtime_config_lines(&mut self, cx: &mut Context<Self>) {
+        self.runtime_config_visible_lines = self
+            .runtime_config_visible_lines
+            .saturating_add(runtime_config::RUNTIME_CONFIG_PAGE_SIZE);
+        cx.notify();
+    }
+
+    fn show_all_runtime_config_lines(&mut self, cx: &mut Context<Self>) {
+        self.runtime_config_visible_lines = usize::MAX;
+        cx.notify();
+    }
+
+    fn clear_runtime_config_search(&mut self, cx: &mut Context<Self>) {
+        self.runtime_config_search
+            .update(cx, |input, cx| input.set_content(String::new(), cx));
+        cx.notify();
+    }
+
     /// 关闭单条连接：先乐观移除，失败时提示；下一拍轮询会带回真实状态。
     fn close_connection(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(controller) = self.controller() else {
             return;
         };
         self.connections.retain(|connection| connection.id != id);
+        self.connections_paused_snapshot
+            .retain(|connection| connection.id != id);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1824,6 +2049,7 @@ impl PureClash {
             return;
         };
         self.connections.clear();
+        self.connections_paused_snapshot.clear();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -2035,6 +2261,8 @@ impl PureClash {
         self.proxy_group_order = None;
         self.proxies_loading = false;
         self.connections.clear();
+        self.connections_paused = false;
+        self.connections_paused_snapshot.clear();
         self.traffic_down_speed = 0;
         self.traffic_up_speed = 0;
         self.traffic_history.clear();
@@ -2757,6 +2985,8 @@ impl PureClash {
     fn navigate_to(&mut self, page: Page, cx: &mut Context<Self>) {
         if page == Page::Settings {
             self.refresh_autostart_status();
+        } else if page == Page::RuntimeConfig {
+            self.reload_runtime_config_preview(cx);
         }
         if self.page != page {
             self.page = page;
@@ -3638,6 +3868,12 @@ impl PureClash {
             return;
         }
         self.profiles.remove(index);
+        if matches!(
+            self.pending_apply_profile.as_ref(),
+            Some(EditedProfileTarget::Profile { id: pending_id, .. }) if pending_id == &id
+        ) {
+            self.pending_apply_profile = None;
+        }
         log_info!(
             "profile",
             "已删除配置 {name}{}",
@@ -3801,10 +4037,163 @@ impl PureClash {
         )
     }
 
+    /// 用系统默认文本编辑器打开目标配置，并在界面挂起“一键应用”操作条。
+    fn open_profile_in_editor(&mut self, target: EditedProfileTarget, cx: &mut Context<Self>) {
+        if self.profile_actions_locked() {
+            return;
+        }
+        let path = match &target {
+            EditedProfileTarget::Builtin => self.paths.default_mihomo_config_file.clone(),
+            EditedProfileTarget::Profile { id, .. } => profile::profile_yaml_path(&self.paths, id),
+        };
+        self.profile_error = None;
+        self.profile_success = None;
+        self.pending_apply_profile = Some(target.clone());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::platform::open_file_in_default_editor(&path) })
+                .await;
+            if let Err(error) = result {
+                log_warn!("profile", "打开配置编辑器失败：{error:#}");
+                let _ = this.update(cx, |this, cx| {
+                    if this.pending_apply_profile.as_ref() == Some(&target) {
+                        this.pending_apply_profile = None;
+                    }
+                    this.profile_error = Some(
+                        t!(
+                            "profiles.open_editor_failed",
+                            error = concise_error(&format!("{error:#}"), 180)
+                        )
+                        .into_owned(),
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 读取用户手动修改后的配置文件，合并基线并经内核 `-t` 校验后一键生效。
+    ///
+    /// 校验失败时保留 `pending_apply_profile`，方便用户在编辑器中继续修正后再次点击应用。
+    fn apply_edited_profile(&mut self, target: EditedProfileTarget, cx: &mut Context<Self>) {
+        if self.profile_actions_locked() {
+            return;
+        }
+        let path = match &target {
+            EditedProfileTarget::Builtin => self.paths.default_mihomo_config_file.clone(),
+            EditedProfileTarget::Profile { id, .. } => profile::profile_yaml_path(&self.paths, id),
+        };
+        let version = self.config.mihomo_version.clone();
+        let paths = self.paths.clone();
+        let baseline_before = self.baseline.clone();
+        self.profile_busy = Some(t!("profiles.busy_applying_edit").into_owned());
+        self.profile_error = None;
+        self.profile_success = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let content = profile::read_local_config(&path)?;
+                    let runtime = merge_runtime(&content, &ensure_baseline(&paths)?)?;
+                    validate_kernel_config(&paths, &version, &runtime)?;
+                    Ok::<_, anyhow::Error>(runtime)
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(runtime) => {
+                    this.profile_busy = None;
+                    let previous_active = this.active_profile.clone();
+                    match &target {
+                        EditedProfileTarget::Builtin => {
+                            this.active_profile = None;
+                            let apply_result = this
+                                .ensure_fresh_runtime(None, &baseline_before, runtime)
+                                .and_then(|fresh| this.apply_runtime(&fresh, cx));
+                            match apply_result {
+                                Ok(()) => {
+                                    this.pending_apply_profile = None;
+                                    this.profile_success = Some(
+                                        t!(
+                                            "profiles.applied_success",
+                                            name = t!("profiles.builtin_name").as_ref()
+                                        )
+                                        .into_owned(),
+                                    );
+                                    log_info!("profile", "已应用手动修改的默认配置");
+                                    this.save_profiles();
+                                }
+                                Err(error) => {
+                                    this.active_profile = previous_active;
+                                    this.profile_error =
+                                        Some(concise_error(&format!("{error:#}"), 240));
+                                    cx.notify();
+                                }
+                            }
+                        }
+                        EditedProfileTarget::Profile { id, name } => {
+                            let Some(idx) = this.profiles.iter().position(|meta| meta.id == *id)
+                            else {
+                                this.pending_apply_profile = None;
+                                cx.notify();
+                                return;
+                            };
+                            this.active_profile = Some(id.clone());
+                            let apply_result = this
+                                .ensure_fresh_runtime(Some(id), &baseline_before, runtime)
+                                .and_then(|fresh| this.apply_runtime(&fresh, cx));
+                            match apply_result {
+                                Ok(()) => {
+                                    if let Some(meta) = this.profiles.get_mut(idx) {
+                                        meta.updated_at = profile::now_secs();
+                                    }
+                                    this.pending_apply_profile = None;
+                                    this.profile_success = Some(
+                                        t!("profiles.applied_success", name = name.as_str())
+                                            .into_owned(),
+                                    );
+                                    log_info!("profile", "已应用手动修改的配置 {name}");
+                                    this.save_profiles();
+                                }
+                                Err(error) => {
+                                    this.active_profile = previous_active;
+                                    this.profile_error =
+                                        Some(concise_error(&format!("{error:#}"), 240));
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    this.profile_busy = None;
+                    log_error!("profile", "应用手动修改的配置失败：{error:#}");
+                    this.profile_error = Some(concise_error(&format!("{error:#}"), 240));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn dismiss_pending_apply(&mut self, cx: &mut Context<Self>) {
+        self.pending_apply_profile = None;
+        cx.notify();
+    }
+
     /// 激活/更新配置后的落地动作：运行中则重启内核让配置真实生效。
     fn apply_runtime(&mut self, runtime_yaml: &str, cx: &mut Context<Self>) -> anyhow::Result<()> {
         // 先落地 runtime.yaml，未运行时下次启动直接使用新配置。
         write_runtime(&self.paths, runtime_yaml)?;
+        if self.page == Page::RuntimeConfig {
+            self.reload_runtime_config_preview(cx);
+        }
         if self.core_active() {
             self.restart_core(cx);
         } else {
@@ -4109,6 +4498,31 @@ mod tests {
     fn locales_cover_core_navigation_and_pages() {
         assert_eq!(t!("page.overview", locale = "zh-CN"), "概览");
         assert_eq!(t!("page.overview", locale = "en-US"), "Overview");
+        assert_eq!(t!("page.runtime_config", locale = "zh-CN"), "运行配置");
+        assert_eq!(
+            t!("page.runtime_config", locale = "en-US"),
+            "Runtime Config"
+        );
+        assert_eq!(t!("settings.open_dir", locale = "zh-CN"), "打开运行目录");
+        assert_eq!(t!("settings.open_dir", locale = "en-US"), "Open folder");
+        assert_eq!(t!("profiles.apply_edited", locale = "zh-CN"), "一键应用");
+        assert_eq!(
+            t!("profiles.apply_edited", locale = "en-US"),
+            "Apply changes"
+        );
+        assert_eq!(
+            t!("profiles.applied_success", locale = "zh-CN", name = "测试"),
+            "已校验并应用「测试」的修改"
+        );
+        assert_eq!(
+            t!(
+                "connections.count_filtered",
+                locale = "en-US",
+                matched = "3",
+                total = "10"
+            ),
+            "Showing 3 / 10"
+        );
         assert_eq!(
             t!("connections.detail", locale = "zh-CN"),
             "实时数据来自 Mihomo controller"

@@ -116,31 +116,110 @@ pub(super) fn render_settings(
                 .bg(palette.surface)
                 .border_1()
                 .border_color(palette.border)
-                .child(section_heading(
-                    tr("settings.runtime_dir"),
-                    tr("settings.runtime_dir_detail"),
-                    ICON_FOLDER,
-                    palette,
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap_3()
+                        .child(section_heading(
+                            tr("settings.runtime_dir"),
+                            tr("settings.runtime_dir_detail"),
+                            ICON_FOLDER,
+                            palette,
+                        ))
+                        .child({
+                            let root_dir = if cfg!(target_os = "windows") {
+                                app.paths.program_dir.clone()
+                            } else {
+                                app.paths.config_dir.clone()
+                            };
+                            div()
+                                .id("settings-open-runtime-root")
+                                .h(px(30.0))
+                                .px_3()
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .cursor_pointer()
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .hover(|style| style.bg(palette.accent_soft))
+                                .text_xs()
+                                .font_medium()
+                                .text_color(palette.text)
+                                .child(icon(ICON_FOLDER, palette.accent, 13.0))
+                                .child(tr("settings.open_dir"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_directory_in_explorer(root_dir.clone(), cx);
+                                }))
+                        }),
+                )
                 .child(path_row(
                     tr("settings.main_config"),
                     app.paths.config_display(),
+                    Some(("settings-open-config-dir", app.paths.config_dir.clone())),
+                    None,
                     palette,
+                    cx,
                 ))
                 .child(path_row(
                     tr("settings.data_dir"),
                     app.paths.data_display(),
+                    Some(("settings-open-data-dir", app.paths.data_dir.clone())),
+                    None,
                     palette,
+                    cx,
                 ))
                 .child(path_row(
                     tr("settings.mihomo_config"),
                     app.paths.runtime_mihomo_config_display(),
+                    Some((
+                        "settings-open-mihomo-config-dir",
+                        app.paths.mihomo_config_dir.clone(),
+                    )),
+                    Some(
+                        div()
+                            .id("settings-view-runtime-config")
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .bg(palette.accent_soft)
+                            .text_xs()
+                            .font_medium()
+                            .text_color(palette.accent)
+                            .child(tr("settings.view"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.select_page(Page::RuntimeConfig, cx);
+                            }))
+                            .into_any_element(),
+                    ),
                     palette,
+                    cx,
                 ))
                 .child(path_row(
                     tr("settings.mihomo_data"),
                     app.paths.mihomo_data_display(),
+                    Some((
+                        "settings-open-mihomo-data-dir",
+                        app.paths.mihomo_data_dir.clone(),
+                    )),
+                    None,
                     palette,
+                    cx,
+                ))
+                .child(path_row(
+                    tr("settings.log_dir"),
+                    app.paths.log_display(),
+                    Some(("settings-open-log-dir", app.paths.log_dir.clone())),
+                    None,
+                    palette,
+                    cx,
                 ))
                 .child(path_row(
                     tr("settings.controller"),
@@ -150,7 +229,10 @@ pub(super) fn render_settings(
                             .map(|baseline| baseline.controller_addr.clone())
                             .unwrap_or_else(|| "—".to_owned()),
                     ),
+                    None,
+                    None,
                     palette,
+                    cx,
                 )),
         )
         .into_any_element()
@@ -514,26 +596,72 @@ fn tun_stack_option(
 fn path_row(
     label: impl Into<SharedString>,
     path: impl Into<SharedString>,
+    open_target: Option<(&'static str, std::path::PathBuf)>,
+    extra_action: Option<AnyElement>,
     palette: Palette,
+    cx: &mut Context<PureClash>,
 ) -> AnyElement {
     let label = label.into();
     let path = path.into();
     div()
-        .min_h(px(42.0))
+        .min_h(px(44.0))
+        .py_1()
         .flex()
         .items_center()
         .justify_between()
+        .gap_3()
         .border_b_1()
         .border_color(palette.border)
-        .child(div().text_sm().text_color(palette.text).child(label))
         .child(
             div()
-                .max_w(px(380.0))
-                .text_xs()
-                .text_color(palette.muted)
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(path),
+                .flex_shrink_0()
+                .text_sm()
+                .text_color(palette.text)
+                .child(label),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(380.0))
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(path),
+                )
+                .children(extra_action)
+                .children(open_target.map(|(button_id, target)| {
+                    div()
+                        .id(button_id)
+                        .h(px(26.0))
+                        .px_2p5()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .bg(palette.surface_alt)
+                        .border_1()
+                        .border_color(palette.border)
+                        .hover(|style| style.bg(palette.accent_soft))
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(icon(ICON_FOLDER, palette.muted, 12.0))
+                        .child(tr("settings.open"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_directory_in_explorer(target.clone(), cx);
+                        }))
+                        .into_any_element()
+                })),
         )
         .into_any_element()
 }

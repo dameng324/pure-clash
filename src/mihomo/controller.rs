@@ -467,6 +467,10 @@ impl ConnectionItem {
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct ConnectionMetadata {
     #[serde(default)]
+    pub(crate) network: String,
+    #[serde(rename = "type", default)]
+    pub(crate) conn_type: String,
+    #[serde(default)]
     pub(crate) host: String,
     #[serde(rename = "destinationIP", default)]
     pub(crate) destination_ip: String,
@@ -1130,6 +1134,8 @@ mod tests {
         assert_eq!(snapshot.upload_total, 3729);
         assert_eq!(snapshot.connections.len(), 1);
         let connection = &snapshot.connections[0];
+        assert_eq!(connection.metadata.network, "tcp");
+        assert_eq!(connection.metadata.conn_type, "HTTPS");
         assert_eq!(connection.target(), "speed.cloudflare.com:443");
         assert_eq!(connection.chain(), "DIRECT");
         assert_eq!(connection.rule_label(), "DomainSuffix · cloudflare.com");
@@ -1158,6 +1164,7 @@ mod tests {
             destination_ip: "1.2.3.4".into(),
             destination_port: "80".into(),
             process: "curl".into(),
+            ..Default::default()
         };
         let connection = ConnectionItem {
             id: "id".into(),

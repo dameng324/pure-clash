@@ -22,9 +22,10 @@
 
 ## 功能
 
-- **配置与订阅**：内置仅直连默认配置，支持 URL 订阅、定时自动更新、本地 YAML 导入、排序与编辑。
+- **配置与订阅**：内置仅直连默认配置，支持 URL 订阅、定时自动更新、本地 YAML 导入、排序、行内编辑，以及通过系统默认编辑器手动修改配置并一键校验生效。
 - **代理与测速**：按分组选择节点，实时切换规则 / 全局 / 直连模式，记住已选模式与节点，支持单节点与整组延迟测试。
-- **连接与流量**：查看活跃连接的进程、目标、代理链、规则与实时流量，支持断开单条或全部连接，概览页展示实时网速。
+- **连接与流量**：查看活跃连接的进程、目标、代理链、规则与实时流量，支持关键词搜索、TCP/UDP 过滤、按列排序、暂停刷新及断开单条或全部连接，概览页展示实时网速。
+- **运行配置与目录快捷打开**：支持以 YAML 语法高亮只读查看、搜索和复制内核当前加载的 `runtime.yaml`，并在设置页直接一键打开各运行目录。
 - **系统代理与 TUN**：独立控制本机系统代理与 TUN 模式，支持选择 TUN 协议栈（`mips`、`mixed`、`system`、`gvisor`），关闭或退出时自动还原原有代理设置。
 - **自定义入站监听**：在默认混合端口外添加多个 `http`、`socks`、`mixed` 端口，支持为每个监听单独设置路由模式及仅本地（`127.0.0.1`）或局域网（`0.0.0.0`）访问。
 - **离线 Geo 数据库**：内置 `GeoSite.dat`、`GeoIP.dat` 和 `Country.mmdb`，开箱即用，支持在设置页一键更新。
@@ -56,7 +57,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/prime-zt/pure-clash/releases) 下载对应安装包。所有发行包均已内置 Mihomo 内核与离线 Geo 数据库，开箱即用。
+前往 [GitHub Releases](https://github.com/dameng324/pure-clash/releases) 下载对应安装包。所有发行包均已内置 Mihomo 内核与离线 Geo 数据库，开箱即用。
 
 - **Windows 安装版（`*-setup.exe`）**：当前用户安装，无需管理员权限。
 - **Windows 便携版（`*-portable.zip`）**：解压到任意可写目录运行 `pure-clash.exe`，配置与数据保存在同目录中。
@@ -73,6 +74,7 @@
 
 ## 致谢
 
+- [prime-zt/pure-clash](https://github.com/prime-zt/pure-clash)：Pure Clash 上游项目
 - [Zed](https://github.com/zed-industries/zed) / GPUI：原生界面框架
 - [Mihomo](https://github.com/MetaCubeX/mihomo)（MetaCubeX）：代理内核
 - [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev)：Linux TUN 与配置参考

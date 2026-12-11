@@ -106,6 +106,23 @@ pub(super) fn render_profiles(
                     .child(busy.clone()),
             )
         })
+        .when_some(app.profile_success.as_ref(), |page, message| {
+            page.child(
+                div()
+                    .mt_3()
+                    .p_3()
+                    .rounded_sm()
+                    .bg(palette.success_soft)
+                    .border_1()
+                    .border_color(palette.success)
+                    .text_xs()
+                    .text_color(palette.success)
+                    .child(message.clone()),
+            )
+        })
+        .when_some(app.pending_apply_profile.as_ref(), |page, target| {
+            page.child(render_pending_apply_banner(target, busy, palette, cx))
+        })
         .child(
             div()
                 .mt_4()
@@ -153,6 +170,89 @@ pub(super) fn render_profiles(
                     ),
             )
         })
+        .into_any_element()
+}
+
+fn render_pending_apply_banner(
+    target: &EditedProfileTarget,
+    busy: bool,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let target_name = match target {
+        EditedProfileTarget::Builtin => tr("profiles.builtin_name").to_string(),
+        EditedProfileTarget::Profile { name, .. } => name.clone(),
+    };
+    let apply_target = target.clone();
+    div()
+        .mt_3()
+        .p_3()
+        .rounded_md()
+        .bg(palette.accent_soft)
+        .border_1()
+        .border_color(palette.accent)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_xs()
+                .text_color(palette.text)
+                .child(t!("profiles.editing_banner", name = target_name).into_owned()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("profile-apply-edited")
+                        .h(px(28.0))
+                        .px_3()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .map(|button| {
+                            if busy {
+                                button.opacity(0.5)
+                            } else {
+                                button.cursor_pointer()
+                            }
+                        })
+                        .bg(palette.accent)
+                        .text_xs()
+                        .font_medium()
+                        .text_color(palette.surface)
+                        .child(tr("profiles.apply_edited"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.apply_edited_profile(apply_target.clone(), cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id("profile-dismiss-edited")
+                        .h(px(28.0))
+                        .px_2p5()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .bg(palette.surface)
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(tr("profiles.dismiss_edited"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_pending_apply(cx);
+                        })),
+                ),
+        )
         .into_any_element()
 }
 
@@ -398,20 +498,78 @@ fn default_profile_row(
                 ),
         )
         .child(
-            div().flex().items_center().gap_2().child(
-                div()
-                    .text_xs()
-                    .text_color(if active {
-                        palette.success
-                    } else {
-                        palette.muted
-                    })
-                    .child(tr(if active {
-                        "profiles.active"
-                    } else {
-                        "profiles.activate"
-                    })),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if active {
+                            palette.success
+                        } else {
+                            palette.muted
+                        })
+                        .child(tr(if active {
+                            "profiles.active"
+                        } else {
+                            "profiles.activate"
+                        })),
+                )
+                .when(
+                    app.pending_apply_profile.as_ref() == Some(&EditedProfileTarget::Builtin),
+                    |actions| {
+                        actions.child(
+                            div()
+                                .id("profile-builtin-apply-file")
+                                .px_2()
+                                .h(px(26.0))
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .map(|button| {
+                                    if busy {
+                                        button.opacity(0.5)
+                                    } else {
+                                        button.cursor_pointer()
+                                    }
+                                })
+                                .bg(palette.accent)
+                                .text_xs()
+                                .font_medium()
+                                .text_color(palette.surface)
+                                .child(tr("profiles.apply_edited"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.apply_edited_profile(EditedProfileTarget::Builtin, cx);
+                                })),
+                        )
+                    },
+                )
+                .child(
+                    div()
+                        .id("profile-builtin-edit-file")
+                        .px_2()
+                        .h(px(26.0))
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .map(|button| {
+                            if busy {
+                                button.opacity(0.5)
+                            } else {
+                                button.cursor_pointer()
+                            }
+                        })
+                        .bg(palette.surface_alt)
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(tr("profiles.edit_file"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_profile_in_editor(EditedProfileTarget::Builtin, cx);
+                        })),
+                ),
         )
         .on_click(cx.listener(|this, _, _, cx| this.activate_default_profile(cx)))
         .into_any_element()
@@ -581,6 +739,71 @@ fn profile_row(
                             .child(tr("profiles.activate"))
                             .into_any_element(),
                     ]
+                })
+                .children({
+                    let is_pending = matches!(
+                        app.pending_apply_profile.as_ref(),
+                        Some(EditedProfileTarget::Profile { id, .. }) if id == &meta.id
+                    );
+                    let apply_target = EditedProfileTarget::Profile {
+                        id: meta.id.clone(),
+                        name: meta.name.clone(),
+                    };
+                    is_pending.then(|| {
+                        div()
+                            .id(SharedString::from(format!("profile-apply-file-{index}")))
+                            .px_2()
+                            .h(px(26.0))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .map(|button| {
+                                if busy {
+                                    button.opacity(0.5)
+                                } else {
+                                    button.cursor_pointer()
+                                }
+                            })
+                            .bg(palette.accent)
+                            .text_xs()
+                            .font_medium()
+                            .text_color(palette.surface)
+                            .child(tr("profiles.apply_edited"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.apply_edited_profile(apply_target.clone(), cx);
+                            }))
+                            .into_any_element()
+                    })
+                })
+                .child({
+                    let edit_target = EditedProfileTarget::Profile {
+                        id: meta.id.clone(),
+                        name: meta.name.clone(),
+                    };
+                    div()
+                        .id(SharedString::from(format!("profile-edit-file-{index}")))
+                        .px_2()
+                        .h(px(26.0))
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .map(|button| {
+                            if busy {
+                                button.opacity(0.5)
+                            } else {
+                                button.cursor_pointer()
+                            }
+                        })
+                        .bg(palette.surface_alt)
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(tr("profiles.edit_file"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_profile_in_editor(edit_target.clone(), cx);
+                        }))
+                        .into_any_element()
                 })
                 // 链接与更新间隔共用编辑入口；行内按钮不冒泡触发激活。
                 .children(meta.url.as_ref().map(|_| {

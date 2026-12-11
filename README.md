@@ -22,9 +22,10 @@ A clean, fast native desktop client for [Mihomo](https://github.com/MetaCubeX/mi
 
 ## Features
 
-- **Profiles & subscriptions** — Built-in DIRECT default profile, URL subscriptions with scheduled auto-updates, local YAML import, custom ordering, and editing
+- **Profiles & subscriptions** — Built-in DIRECT default profile, URL subscriptions with scheduled auto-updates, local YAML import, custom ordering, inline editing, and external default-editor modification with one-click validation & apply
 - **Proxies & latency testing** — Grouped proxy selection, live Rule / Global / Direct switching, remembered mode and node choices, and per-node or per-group delay tests
-- **Connections & traffic** — Live connection list with process, destination, proxy chain, rule, and traffic; close single or all connections; real-time speed overview
+- **Connections & traffic** — Live connection list with search, TCP/UDP filtering, column sorting, pause/resume inspection, close single or all connections, and real-time speed overview
+- **Runtime config & directory shortcuts** — Read-only active `runtime.yaml` viewer with YAML syntax highlighting, search, and copy, plus one-click directory opening in Settings
 - **System proxy & TUN** — Independent system proxy and TUN switches, selectable TUN stacks (`mips`, `mixed`, `system`, `gvisor`), and automatic restoration of original proxy settings
 - **Custom inbound listeners** — Extra `http`, `socks`, and `mixed` ports with independent routing modes and local-only (`127.0.0.1`) or LAN (`0.0.0.0`) access
 - **Offline Geo databases** — Bundled `GeoSite.dat`, `GeoIP.dat`, and `Country.mmdb` ready offline, with one-click updates in Settings
@@ -56,7 +57,7 @@ Officially supported and verified environments: **Windows 10 (x64)**, **Windows 
 
 ## Download & Install
 
-Download the latest release from [GitHub Releases](https://github.com/prime-zt/pure-clash/releases). Every package bundles the Mihomo kernel and offline Geo databases, ready to use out of the box.
+Download the latest release from [GitHub Releases](https://github.com/dameng324/pure-clash/releases). Every package bundles the Mihomo kernel and offline Geo databases, ready to use out of the box.
 
 - **Windows installer (`*-setup.exe`)** — Per-user installation, no administrator rights required
 - **Windows portable (`*-portable.zip`)** — Extract to any writable folder and run `pure-clash.exe`; config and data stay in the same folder
@@ -73,6 +74,7 @@ Requires Rust stable (`cargo run` launches directly with the bundled kernel). Fo
 
 ## Acknowledgments
 
+- [prime-zt/pure-clash](https://github.com/prime-zt/pure-clash) — upstream Pure Clash project
 - [Zed](https://github.com/zed-industries/zed) / GPUI — native UI framework
 - [Mihomo](https://github.com/MetaCubeX/mihomo) (MetaCubeX) — proxy kernel
 - [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) — Linux TUN and configuration reference

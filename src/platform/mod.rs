@@ -423,6 +423,76 @@ impl AppPaths {
     pub(crate) fn mihomo_data_display(&self) -> String {
         display_path(&self.program_dir, &self.mihomo_data_dir)
     }
+
+    /// 设置页展示应用与内核日志目录。
+    pub(crate) fn log_display(&self) -> String {
+        display_path(&self.program_dir, &self.log_dir)
+    }
+}
+
+/// 在系统文件管理器中打开指定目录；传入文件路径时自动回退到其父目录。
+///
+/// Windows 会调用 COM STA / `ShellExecuteW`，调用方必须在后台线程执行。
+pub(crate) fn open_directory(path: &Path) -> Result<()> {
+    let target = if path.is_dir() {
+        path
+    } else if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+        parent
+    } else {
+        anyhow::bail!("目录不存在：{}", path.display());
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        windows::open_path_in_shell(target, false)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .context("无法通过 xdg-open 打开目录")?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(target)
+            .spawn()
+            .context("无法通过 open 打开目录")?;
+        Ok(())
+    }
+}
+
+/// 使用系统默认文本编辑器打开配置文件；Windows 缺少关联时回退记事本。
+///
+/// 必须在后台线程执行，避免阻塞 GPUI 主线程。
+pub(crate) fn open_file_in_default_editor(path: &Path) -> Result<()> {
+    if !path.is_file() {
+        anyhow::bail!("文件不存在：{}", path.display());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        windows::open_path_in_shell(path, true)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .context("无法用默认编辑器打开文件")?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-t")
+            .arg(path)
+            .spawn()
+            .context("无法用默认编辑器打开文件")?;
+        Ok(())
+    }
 }
 
 fn display_path(program_dir: &Path, path: &Path) -> String {

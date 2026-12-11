@@ -27,14 +27,14 @@ use crate::platform::UpdatePackageKind;
 use crate::theme::{FontWeightExt, Palette};
 
 /// 源码仓库地址；发布仓库变动时请同步更新 [`RELEASES_LIST_API_URL`]。
-const SOURCE_CODE_URL: &str = "https://github.com/prime-zt/pure-clash";
-const RELEASES_URL: &str = "https://github.com/prime-zt/pure-clash/releases/latest";
-const RELEASE_TAG_URL_PREFIX: &str = "https://github.com/prime-zt/pure-clash/releases/tag/";
+const SOURCE_CODE_URL: &str = "https://github.com/dameng324/pure-clash";
+const RELEASES_URL: &str = "https://github.com/dameng324/pure-clash/releases/latest";
+const RELEASE_TAG_URL_PREFIX: &str = "https://github.com/dameng324/pure-clash/releases/tag/";
 const RELEASE_DOWNLOAD_URL_PREFIX: &str =
-    "https://github.com/prime-zt/pure-clash/releases/download/";
+    "https://github.com/dameng324/pure-clash/releases/download/";
 /// GitHub Releases 列表端点：一次拉取最多 100 条发布记录，筛选所有严格新于当前版本的正式版。
 const RELEASES_LIST_API_URL: &str =
-    "https://api.github.com/repos/prime-zt/pure-clash/releases?per_page=100";
+    "https://api.github.com/repos/dameng324/pure-clash/releases?per_page=100";
 /// Releases API 响应体积上限，避免异常响应占用过多内存。
 const MAX_RELEASES_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 /// 安装包大小上限（256 MB），防止异常响应耗尽磁盘。
@@ -1409,7 +1409,7 @@ mod tests {
                         name: "pure-clash-0.3.2-windows-x64-portable.zip".into(),
                         size: 39_000_000,
                         digest: None,
-                        browser_download_url: "https://github.com/prime-zt/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-windows-x64-portable.zip".into(),
+                        browser_download_url: "https://github.com/dameng324/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-windows-x64-portable.zip".into(),
                     },
                     GitHubReleaseAsset {
                         name: "pure-clash-0.3.2-windows-x64-setup.exe".into(),
@@ -1418,7 +1418,7 @@ mod tests {
                             "sha256:1a88204d435b6e51391a9f0b4de82ceb1cb30e668d9e0f5200e3bda49b3a9f8c"
                                 .into(),
                         ),
-                        browser_download_url: "https://github.com/prime-zt/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-windows-x64-setup.exe".into(),
+                        browser_download_url: "https://github.com/dameng324/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-windows-x64-setup.exe".into(),
                     },
                 ],
             },
@@ -1446,7 +1446,7 @@ mod tests {
         assert_eq!(result.newer_releases[1].body, "notes 0.3.1");
         assert_eq!(
             result.newer_releases[0].html_url,
-            "https://github.com/prime-zt/pure-clash/releases/tag/v0.3.2"
+            "https://github.com/dameng324/pure-clash/releases/tag/v0.3.2"
         );
         let asset = result.newer_releases[0]
             .installer_asset
@@ -1466,7 +1466,7 @@ mod tests {
                 "sha256:2b88204d435b6e51391a9f0b4de82ceb1cb30e668d9e0f5200e3bda49b3a9f8d".into(),
             ),
             browser_download_url:
-                "https://github.com/prime-zt/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-windows-x64-portable.zip"
+                "https://github.com/dameng324/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-windows-x64-portable.zip"
                     .into(),
         }];
         let portable = select_installer_asset(
@@ -1488,7 +1488,7 @@ mod tests {
         assert_eq!(normalize_release_body("   \r\n  "), "");
         assert_eq!(
             release_page_url("v0.3.2"),
-            "https://github.com/prime-zt/pure-clash/releases/tag/v0.3.2"
+            "https://github.com/dameng324/pure-clash/releases/tag/v0.3.2"
         );
         assert_eq!(release_page_url("v0.3.2&calc"), RELEASES_URL);
         assert_eq!(format_release_date("2026-12-08"), "2026-12-08");
@@ -1504,7 +1504,7 @@ mod tests {
                 size: 100,
                 digest: Some(valid_digest.into()),
                 browser_download_url:
-                    "https://github.com/prime-zt/pure-clash/releases/download/v0.3.2/x.exe".into(),
+                    "https://github.com/dameng324/pure-clash/releases/download/v0.3.2/x.exe".into(),
             },
             GitHubReleaseAsset {
                 name: "pure-clash-0.3.2-windows-x64-setup.exe".into(),
@@ -1518,7 +1518,7 @@ mod tests {
                 size: 100,
                 digest: Some(valid_digest.into()),
                 browser_download_url:
-                    "https://github.com/prime-zt/pure-clash/releases/download/v0.3.1/pure-clash-0.3.2-windows-x64-setup.exe"
+                    "https://github.com/dameng324/pure-clash/releases/download/v0.3.1/pure-clash-0.3.2-windows-x64-setup.exe"
                         .into(),
             },
             // 缺少官方 SHA-256 摘要时拒绝应用内自动安装，退回浏览器手动下载。
@@ -1527,7 +1527,7 @@ mod tests {
                 size: 100,
                 digest: None,
                 browser_download_url:
-                    "https://github.com/prime-zt/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-windows-x64-setup.exe"
+                    "https://github.com/dameng324/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-windows-x64-setup.exe"
                         .into(),
             },
         ];
@@ -1542,7 +1542,7 @@ mod tests {
                 size: 42_605_048,
                 digest: Some(valid_digest.into()),
                 browser_download_url:
-                    "https://github.com/prime-zt/pure-clash/releases/download/v0.3.2/Pure_Clash-0.3.2-x86_64.AppImage"
+                    "https://github.com/dameng324/pure-clash/releases/download/v0.3.2/Pure_Clash-0.3.2-x86_64.AppImage"
                         .into(),
             },
             GitHubReleaseAsset {
@@ -1550,7 +1550,7 @@ mod tests {
                 size: 30_864_116,
                 digest: Some(valid_digest.into()),
                 browser_download_url:
-                    "https://github.com/prime-zt/pure-clash/releases/download/v0.3.2/pure-clash_0.3.2-1_amd64.deb"
+                    "https://github.com/dameng324/pure-clash/releases/download/v0.3.2/pure-clash_0.3.2-1_amd64.deb"
                         .into(),
             },
             GitHubReleaseAsset {
@@ -1558,7 +1558,7 @@ mod tests {
                 size: 35_030_534,
                 digest: Some(valid_digest.into()),
                 browser_download_url:
-                    "https://github.com/prime-zt/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-1.x86_64.rpm"
+                    "https://github.com/dameng324/pure-clash/releases/download/v0.3.2/pure-clash-0.3.2-1.x86_64.rpm"
                         .into(),
             },
         ];

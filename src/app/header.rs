@@ -13,6 +13,7 @@ use super::connections::render_connections;
 use super::overview::render_overview;
 use super::profiles::render_profiles;
 use super::proxies::render_proxies;
+use super::runtime_config::render_runtime_config;
 use super::settings::render_settings;
 
 pub(super) fn render_page(
@@ -40,6 +41,7 @@ pub(super) fn render_page(
                     Page::Proxies => render_proxies(app, palette, cx),
                     Page::Connections => render_connections(app, palette, cx),
                     Page::Profiles => render_profiles(app, palette, cx),
+                    Page::RuntimeConfig => render_runtime_config(app, palette, cx),
                     Page::Settings => render_settings(app, palette, cx),
                     Page::About => render_about(app, palette, cx),
                 }),
@@ -155,6 +157,7 @@ fn page_subtitle(page: Page) -> SharedString {
         Page::Proxies => tr("page.proxies_subtitle"),
         Page::Connections => tr("page.connections_subtitle"),
         Page::Profiles => tr("page.profiles_subtitle"),
+        Page::RuntimeConfig => tr("page.runtime_config_subtitle"),
         Page::Settings => tr("page.settings_subtitle"),
         Page::About => tr("page.about_subtitle"),
     }
