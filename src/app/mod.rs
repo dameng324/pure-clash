@@ -7,9 +7,12 @@ use rust_i18n::t;
 use crate::{
     assets::{
         ICON_EYE, ICON_EYE_OFF, ICON_FILE_CODE, ICON_GIT_BRANCH, ICON_INFO, ICON_LAYOUT,
-        ICON_MESSAGE, ICON_SETTINGS, ICON_TERMINAL,
+        ICON_MESSAGE, ICON_SETTINGS,
     },
-    config::{AppConfig, CustomListener, Language, LoadedConfig, ProfileMeta, TunStack},
+    config::{
+        AppConfig, InboundConfig, InboundProtocol, Language, LoadedConfig, ProfileMeta,
+        ProxyEnvShell, TunStack, format_proxy_env_command,
+    },
     kernel::is_available,
     mihomo::{
         MihomoProcess,
@@ -19,8 +22,8 @@ use crate::{
         config::read_node_endpoints,
         config::read_proxy_group_order,
         config::save_baseline,
+        config::validate_inbound,
         config::validate_kernel_config,
-        config::validate_listeners,
         config::write_runtime,
         controller::{
             ConnectionItem, ConnectionsSnapshot, Controller, GroupSnapshot, Mode, NodeSnapshot,
@@ -85,19 +88,17 @@ enum Page {
     Proxies,
     Connections,
     Profiles,
-    RuntimeConfig,
     Settings,
     About,
 }
 
 impl Page {
-    fn all() -> [Self; 6] {
+    fn all() -> [Self; 5] {
         [
             Self::Overview,
             Self::Proxies,
             Self::Connections,
             Self::Profiles,
-            Self::RuntimeConfig,
             Self::Settings,
         ]
     }
@@ -108,7 +109,6 @@ impl Page {
             Self::Proxies => tr("page.proxies"),
             Self::Connections => tr("page.connections"),
             Self::Profiles => tr("page.profiles"),
-            Self::RuntimeConfig => tr("page.runtime_config"),
             Self::Settings => tr("page.settings"),
             Self::About => tr("page.about"),
         }
@@ -120,7 +120,6 @@ impl Page {
             Self::Proxies => ICON_GIT_BRANCH,
             Self::Connections => ICON_MESSAGE,
             Self::Profiles => ICON_FILE_CODE,
-            Self::RuntimeConfig => ICON_TERMINAL,
             Self::Settings => ICON_SETTINGS,
             Self::About => ICON_INFO,
         }
@@ -384,13 +383,12 @@ pub(crate) struct PureClash {
     update_download: crate::app::about::UpdateDownloadState,
     /// 下载任务代次，用于过滤过期下载回调。
     update_download_generation: u64,
-    /// 自定义监听添加表单的输入状态。
-    listener_form_name: Entity<TextInput>,
-    listener_form_port: Entity<TextInput>,
-    listener_form_type: String,
-    listener_form_allow_lan: bool,
-    listener_form_rule: Option<String>,
-    /// 运行中配置页（`runtime.yaml`）状态与搜索框。
+    /// 设置页入站监听端口输入框与复制代理命令的反馈状态。
+    inbound_port_input: Entity<TextInput>,
+    proxy_env_copied: bool,
+    proxy_env_copy_generation: u64,
+    /// 设置页中的运行配置（`runtime.yaml`）展开态、内容与搜索框。
+    runtime_config_expanded: bool,
     runtime_config_raw: String,
     runtime_config_lines: Vec<runtime_config::HighlightedLine>,
     runtime_config_error: Option<String>,
@@ -435,7 +433,7 @@ impl PureClash {
                 None
             }
         };
-        // 强制进程名开关、TUN 协议栈与自定义监听以 app.json 为唯一事实来源：启动时对齐到基线，
+        // 强制进程名开关、TUN 协议栈与入站监听以 app.json 为唯一事实来源：启动时对齐到基线，
         // 后续 runtime 生成便与界面状态一致。
         if let Some(baseline) = baseline.as_mut() {
             let mut baseline_dirty = false;
@@ -447,8 +445,8 @@ impl PureClash {
                 baseline.tun_stack = config.tun_stack;
                 baseline_dirty = true;
             }
-            if baseline.listeners != config.listeners {
-                baseline.listeners = config.listeners.clone();
+            if baseline.inbound != config.inbound {
+                baseline.inbound = config.inbound.clone();
                 baseline_dirty = true;
             }
             if baseline_dirty {
@@ -498,8 +496,11 @@ impl PureClash {
         let profile_edit_url = cx.new(|cx| TextInput::new(t!("profiles.url_placeholder"), cx));
         let profile_form_interval =
             cx.new(|cx| TextInput::new(t!("profiles.interval_placeholder"), cx));
-        let listener_form_name = cx.new(|cx| TextInput::new(t!("settings.listener_name"), cx));
-        let listener_form_port = cx.new(|cx| TextInput::new("7891", cx));
+        let inbound_port_input = cx.new(|cx| {
+            let mut input = TextInput::new("7890", cx);
+            input.set_content(config.inbound.port.to_string(), cx);
+            input
+        });
         let connections_search =
             cx.new(|cx| TextInput::new(t!("connections.search_placeholder"), cx));
         let _connections_search_observer = cx.observe(&connections_search, |_, _, cx| cx.notify());
@@ -599,11 +600,10 @@ impl PureClash {
             expanded_update_releases: std::collections::HashSet::new(),
             update_download: crate::app::about::UpdateDownloadState::Idle,
             update_download_generation: 0,
-            listener_form_name,
-            listener_form_port,
-            listener_form_type: "http".to_owned(),
-            listener_form_allow_lan: false,
-            listener_form_rule: None,
+            inbound_port_input,
+            proxy_env_copied: false,
+            proxy_env_copy_generation: 0,
+            runtime_config_expanded: true,
             runtime_config_raw: String::new(),
             runtime_config_lines: Vec::new(),
             runtime_config_error: None,
@@ -691,7 +691,6 @@ impl PureClash {
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if page == Page::Settings {
             self.refresh_autostart_status();
-        } else if page == Page::RuntimeConfig {
             self.reload_runtime_config_preview(cx);
         }
         self.page = page;
@@ -721,7 +720,7 @@ impl PureClash {
             .then(|| {
                 self.baseline
                     .as_ref()
-                    .map(|baseline| format!("http://127.0.0.1:{}", baseline.mixed_port))
+                    .map(|baseline| baseline.local_proxy_url())
             })
             .flatten();
         let current_version = crate::app::about::effective_current_version().into_owned();
@@ -830,7 +829,7 @@ impl PureClash {
             .then(|| {
                 self.baseline
                     .as_ref()
-                    .map(|baseline| format!("http://127.0.0.1:{}", baseline.mixed_port))
+                    .map(|baseline| baseline.local_proxy_url())
             })
             .flatten();
 
@@ -2018,6 +2017,20 @@ impl PureClash {
         cx.notify();
     }
 
+    fn toggle_runtime_config_expanded(&mut self, cx: &mut Context<Self>) {
+        self.runtime_config_expanded = !self.runtime_config_expanded;
+        if self.runtime_config_expanded && self.runtime_config_lines.is_empty() {
+            self.reload_runtime_config_preview(cx);
+        }
+        cx.notify();
+    }
+
+    fn expand_runtime_config_section(&mut self, cx: &mut Context<Self>) {
+        self.runtime_config_expanded = true;
+        self.reload_runtime_config_preview(cx);
+        cx.notify();
+    }
+
     /// 关闭单条连接：先乐观移除，失败时提示；下一拍轮询会带回真实状态。
     fn close_connection(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(controller) = self.controller() else {
@@ -2283,31 +2296,18 @@ impl PureClash {
         self.stop_core();
     }
 
-    /// 获取当前系统代理的 HTTP 地址与可选的 SOCKS 地址（优先使用自定义监听配置）。
+    /// 获取当前系统代理的 HTTP 地址与可选的 SOCKS 地址（跟随入站监听配置）。
     fn current_proxy_endpoints(&self) -> (String, Option<String>) {
-        let mixed_port = self.baseline.as_ref().map_or(7890, |b| b.mixed_port);
-        let mut http_port = None;
-        let mut socks_port = None;
-
-        for l in &self.config.listeners {
-            match l.listener_type.as_str() {
-                "http" if http_port.is_none() => http_port = Some(l.port),
-                "socks" if socks_port.is_none() => socks_port = Some(l.port),
-                "mixed" => {
-                    if http_port.is_none() {
-                        http_port = Some(l.port);
-                    }
-                    if socks_port.is_none() {
-                        socks_port = Some(l.port);
-                    }
-                }
-                _ => {}
-            }
+        let inbound = self
+            .baseline
+            .as_ref()
+            .map_or(&self.config.inbound, |b| &b.inbound);
+        let addr = format!("127.0.0.1:{}", inbound.port);
+        match inbound.protocol {
+            InboundProtocol::Mixed => (addr.clone(), Some(addr)),
+            InboundProtocol::Http => (addr, None),
+            InboundProtocol::Socks => (String::new(), Some(addr)),
         }
-
-        let http = format!("127.0.0.1:{}", http_port.unwrap_or(mixed_port));
-        let socks = socks_port.map(|p| format!("127.0.0.1:{p}"));
-        (http, socks)
     }
 
     /// 内核就绪后按配置恢复系统代理设置（如上次退出前用户开启了系统代理）。
@@ -2327,9 +2327,8 @@ impl PureClash {
             return None;
         }
         let baseline = self.baseline.as_ref()?;
-        let (http_addr, _) = self.current_proxy_endpoints();
         Some(profile::SubscriptionProxy {
-            preferred: format!("http://{http_addr}"),
+            preferred: baseline.local_proxy_url(),
             direct: if self.tun_state != SwitchState::On {
                 profile::SubscriptionDirect::System
             } else if self.subscription_direct_ready {
@@ -2734,28 +2733,30 @@ impl PureClash {
         Ok(())
     }
 
-    /// 保存自定义监听列表并重载内核与系统代理。
-    fn save_listeners_and_reload(
+    /// 更新入站监听配置（端口、协议或仅本地/局域网范围）并重载内核与系统代理。
+    fn save_inbound_and_reload(
         &mut self,
-        listeners: Vec<CustomListener>,
+        inbound: InboundConfig,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let Some(previous_baseline) = self.baseline.clone() else {
             anyhow::bail!(t!("app.baseline_missing").into_owned());
         };
 
-        // 端口冲突与合法性校验
-        validate_listeners(
-            previous_baseline.mixed_port,
-            &previous_baseline.controller_addr,
-            &listeners,
-        )?;
+        validate_inbound(&inbound, &previous_baseline.controller_addr)?;
 
-        let previous_listeners = self.config.listeners.clone();
+        let previous_inbound = self.config.inbound.clone();
         let mut desired_baseline = previous_baseline.clone();
-        desired_baseline.listeners = listeners.clone();
+        desired_baseline.inbound = inbound.clone();
+        if desired_baseline.subscription_direct_port == inbound.port {
+            // 新入站端口恰好撞上内部直连保留端口时，重新分配空闲回环端口避免冲突。
+            if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0")
+                && let Ok(addr) = listener.local_addr()
+            {
+                desired_baseline.subscription_direct_port = addr.port();
+            }
+        }
 
-        // 校验 runtime 合并及内核 -t
         let runtime = profile::prepare_runtime(
             &self.paths,
             Some(&desired_baseline),
@@ -2763,22 +2764,20 @@ impl PureClash {
             self.active_profile.as_deref(),
         )?;
 
-        // 持久化 app.json
-        self.config.listeners = listeners;
+        self.config.inbound = inbound;
         if let Err(error) = self.config.save(&self.paths.config_file) {
-            self.config.listeners = previous_listeners;
+            self.config.inbound = previous_inbound;
             return Err(error);
         }
 
-        // 持久化 local.yaml 与 runtime.yaml
         if let Err(error) = save_baseline(&self.paths, &desired_baseline) {
-            self.config.listeners = previous_listeners;
+            self.config.inbound = previous_inbound;
             let _ = self.config.save(&self.paths.config_file);
             return Err(error);
         }
 
         if let Err(error) = write_runtime(&self.paths, &runtime) {
-            self.config.listeners = previous_listeners;
+            self.config.inbound = previous_inbound;
             let _ = self.config.save(&self.paths.config_file);
             let _ = save_baseline(&self.paths, &previous_baseline);
             return Err(error);
@@ -2786,14 +2785,21 @@ impl PureClash {
 
         self.baseline = Some(desired_baseline);
         self.integration_error = None;
-        log_info!("app", "自定义监听配置已更新并持久化");
+        log_info!(
+            "app",
+            "入站监听已更新为 {}:{}（{}）",
+            self.config.inbound.listen_addr(),
+            self.config.inbound.port,
+            self.config.inbound.protocol.label()
+        );
 
-        // 若内核运行或活跃，重启内核以应用新端口与监听
+        if self.page == Page::Settings {
+            self.reload_runtime_config_preview(cx);
+        }
         if self.core_active() {
             self.restart_core(cx);
         }
 
-        // 若系统代理正在运行，按新的监听端口重新生效
         if self.system_proxy {
             let (http_addr, socks_addr) = self.current_proxy_endpoints();
             log_info!(
@@ -2811,145 +2817,110 @@ impl PureClash {
         Ok(())
     }
 
-    pub(super) fn set_listener_form_type(&mut self, listener_type: String, cx: &mut Context<Self>) {
-        self.listener_form_type = listener_type;
-        cx.notify();
-    }
-
-    pub(super) fn set_listener_form_allow_lan(&mut self, allow_lan: bool, cx: &mut Context<Self>) {
-        self.listener_form_allow_lan = allow_lan;
-        cx.notify();
-    }
-
-    pub(super) fn set_listener_form_rule(&mut self, rule: Option<String>, cx: &mut Context<Self>) {
-        self.listener_form_rule = rule;
-        cx.notify();
-    }
-
-    pub(super) fn add_custom_listener(&mut self, cx: &mut Context<Self>) {
-        let port_str = self.listener_form_port.read(cx).content().trim().to_owned();
-        let Ok(port) = port_str.parse::<u16>() else {
+    pub(super) fn set_inbound_allow_lan(&mut self, allow_lan: bool, cx: &mut Context<Self>) {
+        let mut desired = self.config.inbound.clone();
+        if desired.allow_lan == allow_lan {
+            return;
+        }
+        desired.allow_lan = allow_lan;
+        if let Err(error) = self.save_inbound_and_reload(desired, cx) {
             self.integration_error = Some(
                 t!(
-                    "settings.listener_conflict",
-                    error = format!("invalid port: {port_str}")
+                    "settings.inbound_error",
+                    error = concise_error(&format!("{error:#}"), 140)
                 )
                 .into_owned(),
             );
             cx.notify();
+        }
+    }
+
+    pub(super) fn set_inbound_protocol(
+        &mut self,
+        protocol: InboundProtocol,
+        cx: &mut Context<Self>,
+    ) {
+        let mut desired = self.config.inbound.clone();
+        if desired.protocol == protocol {
+            return;
+        }
+        desired.protocol = protocol;
+        if let Err(error) = self.save_inbound_and_reload(desired, cx) {
+            self.integration_error = Some(
+                t!(
+                    "settings.inbound_error",
+                    error = concise_error(&format!("{error:#}"), 140)
+                )
+                .into_owned(),
+            );
+            cx.notify();
+        }
+    }
+
+    pub(super) fn apply_inbound_port(&mut self, cx: &mut Context<Self>) {
+        let raw = self.inbound_port_input.read(cx).content().trim().to_owned();
+        let Ok(port) = raw.parse::<u16>() else {
+            self.integration_error = Some(t!("settings.inbound_invalid_port").into_owned());
+            cx.notify();
             return;
         };
-
-        let mut name = self.listener_form_name.read(cx).content().trim().to_owned();
-        if name.is_empty() {
-            name = format!("{}-{port}", self.listener_form_type);
+        let mut desired = self.config.inbound.clone();
+        desired.port = port;
+        if let Err(error) = self.save_inbound_and_reload(desired, cx) {
+            self.integration_error = Some(
+                t!(
+                    "settings.inbound_error",
+                    error = concise_error(&format!("{error:#}"), 140)
+                )
+                .into_owned(),
+            );
+            cx.notify();
         }
+    }
 
-        let id = format!(
-            "ls-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis())
+    pub(super) fn set_proxy_env_shell(&mut self, shell: ProxyEnvShell, cx: &mut Context<Self>) {
+        if self.config.proxy_env_shell == shell {
+            return;
+        }
+        let previous = self.config.proxy_env_shell;
+        self.config.proxy_env_shell = shell;
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.proxy_env_shell = previous;
+            log_warn!("app", "保存终端代理 Shell 偏好失败：{error:#}");
+            return;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn copy_proxy_env_command(&mut self, cx: &mut Context<Self>) {
+        let inbound = self
+            .baseline
+            .as_ref()
+            .map_or(&self.config.inbound, |b| &b.inbound);
+        let cmd = format_proxy_env_command(
+            self.config.proxy_env_shell,
+            "127.0.0.1",
+            inbound.port,
+            inbound.protocol,
         );
-
-        let new_listener = CustomListener {
-            id,
-            name,
-            listener_type: self.listener_form_type.clone(),
-            port,
-            allow_lan: self.listener_form_allow_lan,
-            rule: self.listener_form_rule.clone(),
-            proxy: None,
-        };
-
-        let mut listeners = self.config.listeners.clone();
-        listeners.push(new_listener);
-
-        match self.save_listeners_and_reload(listeners, cx) {
-            Ok(()) => {
-                // 系统代理刷新失败时保留 save_listeners_and_reload 写入的错误提示，不在此处覆盖。
-                self.listener_form_name
-                    .update(cx, |input, cx| input.set_content(String::new(), cx));
-                self.listener_form_port
-                    .update(cx, |input, cx| input.set_content(String::new(), cx));
-            }
-            Err(error) => {
-                self.integration_error = Some(
-                    t!(
-                        "settings.listener_conflict",
-                        error = concise_error(&format!("{error:#}"), 140)
-                    )
-                    .into_owned(),
-                );
-            }
-        }
+        runtime_config::write_clipboard(cmd, cx);
+        self.proxy_env_copied = true;
+        self.proxy_env_copy_generation = self.proxy_env_copy_generation.wrapping_add(1);
+        let generation = self.proxy_env_copy_generation;
         cx.notify();
-    }
 
-    pub(super) fn remove_custom_listener(&mut self, id: String, cx: &mut Context<Self>) {
-        let mut listeners = self.config.listeners.clone();
-        listeners.retain(|l| l.id != id);
-        if let Err(error) = self.save_listeners_and_reload(listeners, cx) {
-            self.integration_error = Some(
-                t!(
-                    "settings.listener_conflict",
-                    error = concise_error(&format!("{error:#}"), 140)
-                )
-                .into_owned(),
-            );
-        }
-        cx.notify();
-    }
-
-    pub(super) fn update_custom_listener_lan(
-        &mut self,
-        id: String,
-        allow_lan: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let mut listeners = self.config.listeners.clone();
-        if let Some(target) = listeners.iter_mut().find(|l| l.id == id) {
-            if target.allow_lan == allow_lan {
-                return;
-            }
-            target.allow_lan = allow_lan;
-        } else {
-            return;
-        }
-        if let Err(error) = self.save_listeners_and_reload(listeners, cx) {
-            self.integration_error = Some(
-                t!(
-                    "settings.listener_conflict",
-                    error = concise_error(&format!("{error:#}"), 140)
-                )
-                .into_owned(),
-            );
-        }
-        cx.notify();
-    }
-
-    pub(super) fn update_custom_listener_rule(
-        &mut self,
-        id: String,
-        rule: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let mut listeners = self.config.listeners.clone();
-        if let Some(target) = listeners.iter_mut().find(|l| l.id == id) {
-            target.rule = rule;
-        } else {
-            return;
-        }
-        if let Err(error) = self.save_listeners_and_reload(listeners, cx) {
-            self.integration_error = Some(
-                t!(
-                    "settings.listener_conflict",
-                    error = concise_error(&format!("{error:#}"), 140)
-                )
-                .into_owned(),
-            );
-        }
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.proxy_env_copy_generation == generation {
+                    this.proxy_env_copied = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// 保存模式到基线和运行时配置；写入失败保留原基线，供用户重试。
@@ -2985,7 +2956,6 @@ impl PureClash {
     fn navigate_to(&mut self, page: Page, cx: &mut Context<Self>) {
         if page == Page::Settings {
             self.refresh_autostart_status();
-        } else if page == Page::RuntimeConfig {
             self.reload_runtime_config_preview(cx);
         }
         if self.page != page {
@@ -4191,7 +4161,7 @@ impl PureClash {
     fn apply_runtime(&mut self, runtime_yaml: &str, cx: &mut Context<Self>) -> anyhow::Result<()> {
         // 先落地 runtime.yaml，未运行时下次启动直接使用新配置。
         write_runtime(&self.paths, runtime_yaml)?;
-        if self.page == Page::RuntimeConfig {
+        if self.page == Page::Settings {
             self.reload_runtime_config_preview(cx);
         }
         if self.core_active() {
@@ -4498,10 +4468,19 @@ mod tests {
     fn locales_cover_core_navigation_and_pages() {
         assert_eq!(t!("page.overview", locale = "zh-CN"), "概览");
         assert_eq!(t!("page.overview", locale = "en-US"), "Overview");
-        assert_eq!(t!("page.runtime_config", locale = "zh-CN"), "运行配置");
+        assert_eq!(t!("settings.inbound", locale = "zh-CN"), "入站监听");
+        assert_eq!(t!("settings.inbound", locale = "en-US"), "Inbound Listener");
         assert_eq!(
-            t!("page.runtime_config", locale = "en-US"),
-            "Runtime Config"
+            t!(
+                "overview.copy_proxy_cmd",
+                locale = "zh-CN",
+                shell = "PowerShell"
+            ),
+            "复制 PowerShell 代理命令"
+        );
+        assert_eq!(
+            t!("overview.copy_proxy_cmd", locale = "en-US", shell = "Bash"),
+            "Copy Bash Proxy Cmd"
         );
         assert_eq!(t!("settings.open_dir", locale = "zh-CN"), "打开运行目录");
         assert_eq!(t!("settings.open_dir", locale = "en-US"), "Open folder");

@@ -9,7 +9,10 @@ use gpui::{
 use rust_i18n::t;
 
 use super::*;
-use crate::assets::{ICON_FOLDER, ICON_REFRESH_CW, ICON_SEARCH, ICON_TERMINAL, ICON_WINDOW_CLOSE};
+use crate::assets::{
+    ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_FOLDER, ICON_REFRESH_CW, ICON_SEARCH,
+    ICON_TERMINAL, ICON_WINDOW_CLOSE,
+};
 use crate::theme::Palette;
 
 /// 单页默认展示的最大行数；超大订阅通过按钮按需展开，避免一次排版上万行。
@@ -456,7 +459,7 @@ impl YamlColors {
     }
 }
 
-pub(super) fn render_runtime_config(
+pub(super) fn render_runtime_config_section(
     app: &PureClash,
     palette: Palette,
     cx: &mut Context<PureClash>,
@@ -496,33 +499,34 @@ pub(super) fn render_runtime_config(
         )
         .into_owned()
     };
+    let expanded = app.runtime_config_expanded;
 
     div()
-        .p_6()
+        .mt_4()
+        .p_4()
+        .rounded_md()
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
         .child(
             div()
-                .p_4()
-                .rounded_md()
-                .bg(palette.surface)
-                .border_1()
-                .border_color(palette.border)
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(section_heading(
+                    tr("runtime_config.title"),
+                    tr("runtime_config.detail"),
+                    ICON_TERMINAL,
+                    palette,
+                ))
                 .child(
                     div()
                         .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap_3()
-                        .child(section_heading(
-                            tr("runtime_config.title"),
-                            tr("runtime_config.detail"),
-                            ICON_TERMINAL,
-                            palette,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
+                        .items_center()
+                        .gap_2()
+                        .when(expanded, |actions| {
+                            actions
                                 .child(
                                     div()
                                         .id("runtime-config-refresh")
@@ -609,75 +613,111 @@ pub(super) fn render_runtime_config(
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_directory_in_explorer(dir.clone(), cx);
                                         }))
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .mt_3()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
+                                })
+                        })
                         .child(
                             div()
-                                .min_w_0()
-                                .flex_1()
+                                .id("runtime-config-toggle")
+                                .h(px(28.0))
+                                .px_2p5()
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .cursor_pointer()
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .hover(|style| style.bg(palette.accent_soft))
                                 .text_xs()
                                 .text_color(palette.muted)
-                                .truncate()
-                                .child(app.paths.runtime_mihomo_config_display()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(palette.muted)
-                                .child(SharedString::from(summary)),
+                                .child(icon(
+                                    if expanded {
+                                        ICON_CHEVRON_DOWN
+                                    } else {
+                                        ICON_CHEVRON_RIGHT
+                                    },
+                                    palette.muted,
+                                    12.0,
+                                ))
+                                .child(if expanded {
+                                    tr("runtime_config.collapse")
+                                } else {
+                                    tr("runtime_config.expand")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_runtime_config_expanded(cx);
+                                })),
                         ),
-                )
-                .child(
-                    div()
-                        .mt_3()
-                        .h(px(32.0))
-                        .px_2p5()
-                        .rounded_sm()
-                        .bg(palette.surface_alt)
-                        .border_1()
-                        .border_color(palette.border)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(icon(ICON_SEARCH, palette.muted, 14.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(palette.text)
-                                .child(app.runtime_config_search.clone()),
-                        )
-                        .when(!query.is_empty(), |box_el| {
-                            box_el.child(
-                                div()
-                                    .id("runtime-config-search-clear")
-                                    .px_1p5()
-                                    .h(px(20.0))
-                                    .rounded_sm()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(palette.surface))
-                                    .child(icon(ICON_WINDOW_CLOSE, palette.muted, 11.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.clear_runtime_config_search(cx);
-                                    })),
-                            )
-                        }),
-                )
-                .child(render_code_body(app, &matching_lines, colors, palette, cx)),
+                ),
         )
+        .when(expanded, |card| {
+            card.child(
+                div()
+                    .mt_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .truncate()
+                            .child(app.paths.runtime_mihomo_config_display()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(SharedString::from(summary)),
+                    ),
+            )
+            .child(
+                div()
+                    .mt_3()
+                    .h(px(32.0))
+                    .px_2p5()
+                    .rounded_sm()
+                    .bg(palette.surface_alt)
+                    .border_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon(ICON_SEARCH, palette.muted, 14.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(palette.text)
+                            .child(app.runtime_config_search.clone()),
+                    )
+                    .when(!query.is_empty(), |box_el| {
+                        box_el.child(
+                            div()
+                                .id("runtime-config-search-clear")
+                                .px_1p5()
+                                .h(px(20.0))
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|style| style.bg(palette.surface))
+                                .child(icon(ICON_WINDOW_CLOSE, palette.muted, 11.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_runtime_config_search(cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(render_code_body(app, &matching_lines, colors, palette, cx))
+        })
         .into_any_element()
 }
 
@@ -778,7 +818,8 @@ fn render_code_body(
             div()
                 .id("runtime-config-code")
                 .w_full()
-                .overflow_x_scroll()
+                .max_h(px(460.0))
+                .overflow_scroll()
                 .child(code_lines),
         )
         .when(remaining > 0, |container| {

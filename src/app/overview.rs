@@ -17,7 +17,7 @@ pub(super) fn render_overview(
         .when_some(app.integration_error.as_ref(), |page, error| {
             page.child(integration_error_banner(error, palette))
         })
-        .child(render_stat_row(app, palette))
+        .child(render_stat_row(app, palette, cx))
         .child(
             div()
                 .mt_4()
@@ -30,26 +30,33 @@ pub(super) fn render_overview(
         .into_any_element()
 }
 
-fn render_stat_row(app: &PureClash, palette: Palette) -> AnyElement {
+fn render_stat_row(app: &PureClash, palette: Palette, cx: &mut Context<PureClash>) -> AnyElement {
     let running = app.mihomo_running();
     div()
         .flex()
         .gap_3()
         .child(stat_card(
+            "overview-stat-mode",
             tr("overview.current_mode"),
             app.mode.label(),
             app.mode.detail(),
             ICON_GIT_BRANCH,
+            Page::Proxies,
             palette,
+            cx,
         ))
         .child(stat_card(
+            "overview-stat-groups",
             tr("overview.proxy_groups"),
             app.groups.len().to_string(),
             tr("overview.loaded_groups"),
             ICON_LAYOUT,
+            Page::Proxies,
             palette,
+            cx,
         ))
         .child(stat_card(
+            "overview-stat-connections",
             tr("overview.active_connections"),
             app.connections.len().to_string(),
             if running {
@@ -58,9 +65,12 @@ fn render_stat_row(app: &PureClash, palette: Palette) -> AnyElement {
                 tr("overview.core_not_running")
             },
             ICON_MESSAGE,
+            Page::Connections,
             palette,
+            cx,
         ))
         .child(stat_card(
+            "overview-stat-traffic",
             tr("overview.traffic"),
             SharedString::from(format_speed(app.traffic_down_speed + app.traffic_up_speed)),
             SharedString::from(
@@ -72,21 +82,28 @@ fn render_stat_row(app: &PureClash, palette: Palette) -> AnyElement {
                 .into_owned(),
             ),
             ICON_CHART,
+            Page::Connections,
             palette,
+            cx,
         ))
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stat_card(
+    id: &'static str,
     label: impl Into<SharedString>,
     value: impl Into<SharedString>,
     detail: impl Into<SharedString>,
     icon_path: &'static str,
+    target_page: Page,
     palette: Palette,
+    cx: &mut Context<PureClash>,
 ) -> AnyElement {
     let label = label.into();
     let detail = detail.into();
     div()
+        .id(id)
         .flex_1()
         .min_w_0()
         .min_h(px(112.0))
@@ -95,6 +112,8 @@ fn stat_card(
         .bg(palette.surface)
         .border_1()
         .border_color(palette.border)
+        .cursor_pointer()
+        .hover(|style| style.border_color(palette.accent).bg(palette.surface_alt))
         .child(
             div()
                 .flex()
@@ -118,6 +137,7 @@ fn stat_card(
                 .text_color(palette.muted)
                 .child(detail),
         )
+        .on_click(cx.listener(move |this, _, _, cx| this.select_page(target_page, cx)))
         .into_any_element()
 }
 
@@ -398,6 +418,47 @@ fn render_runtime_card(
                     cx.listener(|this, _, _, cx| this.toggle_tun(cx)),
                 )),
         )
+        .child(
+            div()
+                .id("overview-copy-proxy-cmd")
+                .mt_2()
+                .h(px(30.0))
+                .rounded_sm()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if app.proxy_env_copied {
+                    palette.success_soft
+                } else {
+                    palette.surface_alt
+                })
+                .border_1()
+                .border_color(if app.proxy_env_copied {
+                    palette.success
+                } else {
+                    palette.border
+                })
+                .hover(|style| style.bg(palette.accent_soft))
+                .text_xs()
+                .text_color(if app.proxy_env_copied {
+                    palette.success
+                } else {
+                    palette.text
+                })
+                .child(if app.proxy_env_copied {
+                    tr("overview.copy_proxy_cmd_done")
+                } else {
+                    SharedString::from(
+                        t!(
+                            "overview.copy_proxy_cmd",
+                            shell = app.config.proxy_env_shell.label()
+                        )
+                        .into_owned(),
+                    )
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.copy_proxy_env_command(cx))),
+        )
         .into_any_element()
 }
 
@@ -468,12 +529,18 @@ fn render_recent_connections(
         .bg(palette.surface)
         .border_1()
         .border_color(palette.border)
-        .child(section_heading(
-            tr("overview.recent_connections"),
-            tr("overview.recent_connections_detail"),
-            ICON_CHART,
-            palette,
-        ))
+        .child(
+            div()
+                .id("overview-recent-connections-header")
+                .cursor_pointer()
+                .child(section_heading(
+                    tr("overview.recent_connections"),
+                    tr("overview.recent_connections_detail"),
+                    ICON_CHART,
+                    palette,
+                ))
+                .on_click(cx.listener(|this, _, _, cx| this.select_page(Page::Connections, cx))),
+        )
         .children(if app.connections.is_empty() {
             vec![
                 div()

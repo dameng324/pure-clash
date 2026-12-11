@@ -106,37 +106,189 @@ impl TunStack {
     }
 }
 
-/// 用户自定义的入站监听项。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CustomListener {
-    /// 唯一标识，避免编辑时按索引漂移。
-    pub(crate) id: String,
-    /// 监听名称（如 `http-in`, `socks-in`）。
-    pub(crate) name: String,
-    /// 监听类型：`mixed`、`http`、`socks`。
-    #[serde(rename = "type")]
-    pub(crate) listener_type: String,
-    /// 监听端口（1024~65535）。
-    pub(crate) port: u16,
-    /// 是否允许局域网接入；false 绑定 `127.0.0.1`（默认，兼容旧配置），true 绑定 `0.0.0.0`。
-    #[serde(default)]
-    pub(crate) allow_lan: bool,
-    /// 规则路由模式：如 `rule`、`global`、`direct`；None 则使用全局模式。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) rule: Option<String>,
-    /// 指定出口代理或策略组（如 `DIRECT`、`GLOBAL`）；可选。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) proxy: Option<String>,
+/// 入站监听协议类型；与 Mihomo `mixed-port` / `port` / `socks-port` 一一对应。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum InboundProtocol {
+    /// 同时接受 HTTP 与 SOCKS5（默认）。
+    #[default]
+    Mixed,
+    /// 仅 HTTP / HTTPS 代理。
+    Http,
+    /// 仅 SOCKS5 代理。
+    Socks,
 }
 
-impl CustomListener {
-    /// 返回写入 Mihomo `listeners[].listen` 的显式绑定地址；Mihomo 省略此字段会默认 `0.0.0.0`。
+impl InboundProtocol {
+    pub(crate) fn all() -> [Self; 3] {
+        [Self::Mixed, Self::Http, Self::Socks]
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Mixed => "Mixed",
+            Self::Http => "HTTP",
+            Self::Socks => "SOCKS",
+        }
+    }
+}
+
+/// 客户端默认入站监听配置；默认绑定 `127.0.0.1:7890`（仅本地、Mixed 协议）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct InboundConfig {
+    /// 监听端口（1024~65535，默认 7890）。
+    pub(crate) port: u16,
+    /// 监听协议（Mixed / HTTP / SOCKS）。
+    pub(crate) protocol: InboundProtocol,
+    /// 是否允许局域网接入；false 绑定 `127.0.0.1`，true 绑定 `*` / `0.0.0.0`。
+    pub(crate) allow_lan: bool,
+}
+
+impl Default for InboundConfig {
+    fn default() -> Self {
+        Self {
+            port: 7890,
+            protocol: InboundProtocol::Mixed,
+            allow_lan: false,
+        }
+    }
+}
+
+impl InboundConfig {
+    /// 界面展示及绑定说明地址：`0.0.0.0`（局域网）或 `127.0.0.1`（仅本地）。
     pub(crate) fn listen_addr(&self) -> &'static str {
         if self.allow_lan {
             "0.0.0.0"
         } else {
             "127.0.0.1"
         }
+    }
+
+    /// 写入 Mihomo `bind-address`：`*` 允许全网卡接入，`127.0.0.1` 仅限本机回环。
+    pub(crate) fn bind_address(&self) -> &'static str {
+        if self.allow_lan { "*" } else { "127.0.0.1" }
+    }
+
+    /// 本机客户端（订阅下载、更新检查等）连接内核入站使用的代理 URL。
+    pub(crate) fn local_proxy_url(&self) -> String {
+        match self.protocol {
+            InboundProtocol::Mixed | InboundProtocol::Http => {
+                format!("http://127.0.0.1:{}", self.port)
+            }
+            InboundProtocol::Socks => format!("socks5://127.0.0.1:{}", self.port),
+        }
+    }
+}
+
+/// 复制终端代理环境变量命令支持的目标 Shell（对齐 Clash Verge Rev）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ProxyEnvShell {
+    PowerShell,
+    Cmd,
+    Bash,
+    Fish,
+    Nushell,
+}
+
+impl Default for ProxyEnvShell {
+    fn default() -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            Self::PowerShell
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self::Bash
+        }
+    }
+}
+
+impl ProxyEnvShell {
+    pub(crate) fn all() -> [Self; 5] {
+        [
+            Self::PowerShell,
+            Self::Cmd,
+            Self::Bash,
+            Self::Fish,
+            Self::Nushell,
+        ]
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::PowerShell => "PowerShell",
+            Self::Cmd => "CMD",
+            Self::Bash => "Bash",
+            Self::Fish => "Fish",
+            Self::Nushell => "Nushell",
+        }
+    }
+}
+
+/// 生成可直接粘贴到对应终端的代理环境变量命令（对齐 Clash Verge Rev 各 Shell 语法）。
+pub(crate) fn format_proxy_env_command(
+    shell: ProxyEnvShell,
+    host: &str,
+    port: u16,
+    protocol: InboundProtocol,
+) -> String {
+    let http_proxy = format!("http://{host}:{port}");
+    let socks5_proxy = format!("socks5://{host}:{port}");
+
+    match protocol {
+        InboundProtocol::Mixed => match shell {
+            ProxyEnvShell::Bash => format!(
+                "export https_proxy={http_proxy} http_proxy={http_proxy} all_proxy={socks5_proxy}"
+            ),
+            ProxyEnvShell::Cmd => {
+                format!("set http_proxy={http_proxy}\r\nset https_proxy={http_proxy}")
+            }
+            ProxyEnvShell::PowerShell => {
+                format!("$env:HTTP_PROXY=\"{http_proxy}\"; $env:HTTPS_PROXY=\"{http_proxy}\"")
+            }
+            ProxyEnvShell::Nushell => format!(
+                "load-env {{ http_proxy: \"{http_proxy}\", https_proxy: \"{http_proxy}\" }}"
+            ),
+            ProxyEnvShell::Fish => {
+                format!("set -x http_proxy {http_proxy}; set -x https_proxy {http_proxy}")
+            }
+        },
+        InboundProtocol::Http => match shell {
+            ProxyEnvShell::Bash => {
+                format!("export https_proxy={http_proxy} http_proxy={http_proxy}")
+            }
+            ProxyEnvShell::Cmd => {
+                format!("set http_proxy={http_proxy}\r\nset https_proxy={http_proxy}")
+            }
+            ProxyEnvShell::PowerShell => {
+                format!("$env:HTTP_PROXY=\"{http_proxy}\"; $env:HTTPS_PROXY=\"{http_proxy}\"")
+            }
+            ProxyEnvShell::Nushell => format!(
+                "load-env {{ http_proxy: \"{http_proxy}\", https_proxy: \"{http_proxy}\" }}"
+            ),
+            ProxyEnvShell::Fish => {
+                format!("set -x http_proxy {http_proxy}; set -x https_proxy {http_proxy}")
+            }
+        },
+        InboundProtocol::Socks => match shell {
+            ProxyEnvShell::Bash => format!(
+                "export https_proxy={socks5_proxy} http_proxy={socks5_proxy} all_proxy={socks5_proxy}"
+            ),
+            ProxyEnvShell::Cmd => format!(
+                "set http_proxy={socks5_proxy}\r\nset https_proxy={socks5_proxy}\r\nset all_proxy={socks5_proxy}"
+            ),
+            ProxyEnvShell::PowerShell => format!(
+                "$env:HTTP_PROXY=\"{socks5_proxy}\"; $env:HTTPS_PROXY=\"{socks5_proxy}\"; $env:ALL_PROXY=\"{socks5_proxy}\""
+            ),
+            ProxyEnvShell::Nushell => format!(
+                "load-env {{ http_proxy: \"{socks5_proxy}\", https_proxy: \"{socks5_proxy}\", all_proxy: \"{socks5_proxy}\" }}"
+            ),
+            ProxyEnvShell::Fish => format!(
+                "set -x http_proxy {socks5_proxy}; set -x https_proxy {socks5_proxy}; set -x all_proxy {socks5_proxy}"
+            ),
+        },
     }
 }
 
@@ -185,9 +337,12 @@ pub(crate) struct AppConfig {
     /// 是否在启动与内核就绪后自动开启系统代理；随用户在界面手动开启/关闭而持久化。
     #[serde(default)]
     pub(crate) system_proxy: bool,
-    /// 自定义入站监听列表；支持为各端口单独设置协议类型与规则模式。
+    /// 入站代理监听配置（端口、协议与仅本地/局域网范围）。
     #[serde(default)]
-    pub(crate) listeners: Vec<CustomListener>,
+    pub(crate) inbound: InboundConfig,
+    /// 复制终端代理命令默认选中的 Shell 类型。
+    #[serde(default)]
+    pub(crate) proxy_env_shell: ProxyEnvShell,
     /// 订阅与导入的配置列表，按用户拖动后的展示顺序保存；新配置追加到末尾。
     pub(crate) profiles: Vec<ProfileMeta>,
     /// 当前激活的配置 id；None 表示使用内置默认配置。
@@ -207,7 +362,8 @@ impl Default for AppConfig {
             find_process_always: false,
             tun_stack: TunStack::default(),
             system_proxy: false,
-            listeners: Vec::new(),
+            inbound: InboundConfig::default(),
+            proxy_env_shell: ProxyEnvShell::default(),
             profiles: Vec::new(),
             active_profile: None,
             selected_nodes: Default::default(),
@@ -561,5 +717,89 @@ mod tests {
         assert_eq!(paths.kernel_dir, root.join("kernel"));
         assert!(paths.config_display().contains("config"));
         assert!(paths.data_display().contains("data"));
+    }
+
+    #[test]
+    fn inbound_config_and_proxy_env_commands_cover_all_shells_and_protocols() {
+        let cfg = InboundConfig::default();
+        assert_eq!(cfg.port, 7890);
+        assert_eq!(cfg.protocol, InboundProtocol::Mixed);
+        assert!(!cfg.allow_lan);
+        assert_eq!(cfg.listen_addr(), "127.0.0.1");
+        assert_eq!(cfg.bind_address(), "127.0.0.1");
+        assert_eq!(cfg.local_proxy_url(), "http://127.0.0.1:7890");
+
+        let lan_socks = InboundConfig {
+            port: 7895,
+            protocol: InboundProtocol::Socks,
+            allow_lan: true,
+        };
+        assert_eq!(lan_socks.listen_addr(), "0.0.0.0");
+        assert_eq!(lan_socks.bind_address(), "*");
+        assert_eq!(lan_socks.local_proxy_url(), "socks5://127.0.0.1:7895");
+
+        assert_eq!(
+            format_proxy_env_command(
+                ProxyEnvShell::PowerShell,
+                "127.0.0.1",
+                7890,
+                InboundProtocol::Mixed
+            ),
+            r#"$env:HTTP_PROXY="http://127.0.0.1:7890"; $env:HTTPS_PROXY="http://127.0.0.1:7890""#
+        );
+        assert_eq!(
+            format_proxy_env_command(
+                ProxyEnvShell::Cmd,
+                "127.0.0.1",
+                7890,
+                InboundProtocol::Mixed
+            ),
+            "set http_proxy=http://127.0.0.1:7890\r\nset https_proxy=http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            format_proxy_env_command(
+                ProxyEnvShell::Bash,
+                "127.0.0.1",
+                7890,
+                InboundProtocol::Mixed
+            ),
+            "export https_proxy=http://127.0.0.1:7890 http_proxy=http://127.0.0.1:7890 all_proxy=socks5://127.0.0.1:7890"
+        );
+        assert_eq!(
+            format_proxy_env_command(
+                ProxyEnvShell::Fish,
+                "127.0.0.1",
+                7890,
+                InboundProtocol::Mixed
+            ),
+            "set -x http_proxy http://127.0.0.1:7890; set -x https_proxy http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            format_proxy_env_command(
+                ProxyEnvShell::Nushell,
+                "127.0.0.1",
+                7890,
+                InboundProtocol::Mixed
+            ),
+            r#"load-env { http_proxy: "http://127.0.0.1:7890", https_proxy: "http://127.0.0.1:7890" }"#
+        );
+        assert_eq!(
+            format_proxy_env_command(
+                ProxyEnvShell::Bash,
+                "127.0.0.1",
+                7891,
+                InboundProtocol::Http
+            ),
+            "export https_proxy=http://127.0.0.1:7891 http_proxy=http://127.0.0.1:7891"
+        );
+        assert_eq!(
+            format_proxy_env_command(
+                ProxyEnvShell::PowerShell,
+                "127.0.0.1",
+                7892,
+                InboundProtocol::Socks
+            ),
+            r#"$env:HTTP_PROXY="socks5://127.0.0.1:7892"; $env:HTTPS_PROXY="socks5://127.0.0.1:7892"; $env:ALL_PROXY="socks5://127.0.0.1:7892""#
+        );
     }
 }

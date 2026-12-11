@@ -517,7 +517,7 @@ mod tests {
         let controller_port = TcpListener::bind("127.0.0.1:0").unwrap();
         let mixed_port = TcpListener::bind("127.0.0.1:0").unwrap();
         baseline.controller_addr = controller_port.local_addr().unwrap().to_string();
-        baseline.mixed_port = mixed_port.local_addr().unwrap().port();
+        baseline.inbound.port = mixed_port.local_addr().unwrap().port();
         baseline.tun_enable = true;
         let version = env!("PURE_CLASH_DEFAULT_MIHOMO_VERSION");
         // 模拟上次保存的端口已被其他程序占用，走实际启动前的端口迁移与落盘流程。
@@ -569,7 +569,7 @@ mod tests {
         controller.select_proxy("GLOBAL", "REJECT").unwrap();
         let direct_proxy = baseline.subscription_direct_proxy_url();
         let route = SubscriptionProxy {
-            preferred: format!("http://127.0.0.1:{}", baseline.mixed_port),
+            preferred: baseline.local_proxy_url(),
             direct: SubscriptionDirect::Proxy(direct_proxy.clone()),
         };
         for mode in ["global", "rule"] {
@@ -900,14 +900,16 @@ mod tests {
 
         let baseline = LocalBaseline {
             mode: crate::mihomo::controller::Mode::Rule,
-            mixed_port: 17890,
+            inbound: crate::config::InboundConfig {
+                port: 17890,
+                ..Default::default()
+            },
             subscription_direct_port: 17899,
             controller_addr: "127.0.0.1:19098".to_owned(),
             secret: "activate-secret".to_owned(),
             tun_enable: false,
             tun_stack: crate::config::TunStack::default(),
             find_process_always: false,
-            listeners: Vec::new(),
         };
         let profile_yaml = "\
 proxies:

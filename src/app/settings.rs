@@ -5,9 +5,11 @@ use gpui::{Animation, AnimationExt, AnyElement, Context, SharedString, Styled, d
 use super::overview::integration_error_banner;
 use super::*;
 use crate::assets::{
-    ICON_FOLDER, ICON_GIT_BRANCH, ICON_PLUS, ICON_REFRESH_CW, ICON_SETTINGS, ICON_SHIELD_CHECK,
+    ICON_FOLDER, ICON_GIT_BRANCH, ICON_REFRESH_CW, ICON_SETTINGS, ICON_SHIELD_CHECK,
 };
-use crate::config::{CustomListener, Language, TunStack};
+use crate::config::{
+    InboundConfig, InboundProtocol, Language, ProxyEnvShell, TunStack, format_proxy_env_command,
+};
 use crate::theme::{FontWeightExt, Palette};
 
 pub(super) fn render_settings(
@@ -91,7 +93,7 @@ pub(super) fn render_settings(
                 ))
                 .child(language_setting_row(app.config.language, palette, cx)),
         )
-        .child(render_listeners_section(app, palette, cx))
+        .child(render_inbound_section(app, palette, cx))
         .child(
             div()
                 .mt_4()
@@ -195,7 +197,7 @@ pub(super) fn render_settings(
                             .text_color(palette.accent)
                             .child(tr("settings.view"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.select_page(Page::RuntimeConfig, cx);
+                                this.expand_runtime_config_section(cx);
                             }))
                             .into_any_element(),
                     ),
@@ -235,6 +237,9 @@ pub(super) fn render_settings(
                     cx,
                 )),
         )
+        .child(super::runtime_config::render_runtime_config_section(
+            app, palette, cx,
+        ))
         .into_any_element()
 }
 
@@ -666,429 +671,341 @@ fn path_row(
         .into_any_element()
 }
 
-fn render_listeners_section(
+/// 入站监听配置卡：直接修改默认监听的接入范围、协议（Mixed/HTTP/SOCKS）与端口，
+/// 并提供按 Clash Verge Rev 各 Shell 语法一键复制代理环境变量命令。
+fn render_inbound_section(
     app: &PureClash,
     palette: Palette,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
-    let mixed_port = app.baseline.as_ref().map_or(7890, |b| b.mixed_port);
-    let default_desc = format!("127.0.0.1:{mixed_port} (mixed)");
+    let inbound: &InboundConfig = app
+        .baseline
+        .as_ref()
+        .map_or(&app.config.inbound, |b| &b.inbound);
+    let badge = format!(
+        "{}:{} · {}",
+        inbound.listen_addr(),
+        inbound.port,
+        inbound.protocol.label()
+    );
+    let selected_shell = app.config.proxy_env_shell;
+    let proxy_command =
+        format_proxy_env_command(selected_shell, "127.0.0.1", inbound.port, inbound.protocol);
 
-    let mut container = div()
+    div()
         .mt_4()
         .p_4()
         .rounded_md()
         .bg(palette.surface)
         .border_1()
         .border_color(palette.border)
-        .child(section_heading(
-            tr("settings.listeners"),
-            tr("settings.listeners_detail"),
-            ICON_GIT_BRANCH,
-            palette,
-        ))
         .child(
             div()
-                .min_h(px(42.0))
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
-                .border_b_1()
-                .border_color(palette.border)
+                .gap_3()
+                .child(section_heading(
+                    tr("settings.inbound"),
+                    tr("settings.inbound_detail"),
+                    ICON_GIT_BRANCH,
+                    palette,
+                ))
                 .child(
                     div()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(palette.muted)
-                        .child("mixed-port (Default)"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(palette.text)
-                        .child(SharedString::from(default_desc)),
-                ),
-        );
-
-    for listener in &app.config.listeners {
-        container = container.child(render_listener_row(listener, palette, cx));
-    }
-
-    container = container.child(render_listener_add_form(app, palette, cx));
-    container.into_any_element()
-}
-
-fn render_listener_row(
-    listener: &CustomListener,
-    palette: Palette,
-    cx: &mut Context<PureClash>,
-) -> AnyElement {
-    let id_for_del = listener.id.clone();
-    let title = format!(
-        "{} ({} {}:{})",
-        listener.name,
-        listener.listener_type,
-        listener.listen_addr(),
-        listener.port
-    );
-    let current_rule = listener.rule.clone();
-    let allow_lan = listener.allow_lan;
-
-    div()
-        .min_h(px(48.0))
-        .py_2()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .border_b_1()
-        .border_color(palette.border)
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .text_sm()
-                .font_medium()
-                .text_color(palette.text)
-                .child(SharedString::from(title)),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .p_0p5()
-                        .rounded_sm()
-                        .bg(palette.surface_alt)
-                        .border_1()
-                        .border_color(palette.border)
-                        .child(listener_scope_chip(
-                            &listener.id,
-                            false,
-                            tr("settings.listener_scope_local"),
-                            allow_lan,
-                            palette,
-                            cx,
-                        ))
-                        .child(listener_scope_chip(
-                            &listener.id,
-                            true,
-                            tr("settings.listener_scope_lan"),
-                            allow_lan,
-                            palette,
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .p_0p5()
-                        .rounded_sm()
-                        .bg(palette.surface_alt)
-                        .border_1()
-                        .border_color(palette.border)
-                        .child(listener_rule_chip(
-                            &listener.id,
-                            None,
-                            tr("settings.listener_mode_default"),
-                            current_rule.as_deref(),
-                            palette,
-                            cx,
-                        ))
-                        .child(listener_rule_chip(
-                            &listener.id,
-                            Some("rule"),
-                            tr("settings.listener_mode_rule"),
-                            current_rule.as_deref(),
-                            palette,
-                            cx,
-                        ))
-                        .child(listener_rule_chip(
-                            &listener.id,
-                            Some("global"),
-                            tr("settings.listener_mode_global"),
-                            current_rule.as_deref(),
-                            palette,
-                            cx,
-                        ))
-                        .child(listener_rule_chip(
-                            &listener.id,
-                            Some("direct"),
-                            tr("settings.listener_mode_direct"),
-                            current_rule.as_deref(),
-                            palette,
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("del-listener-{}", listener.id)))
                         .h(px(26.0))
                         .px_2p5()
                         .rounded_sm()
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .bg(palette.surface_alt)
-                        .border_1()
-                        .border_color(palette.border)
+                        .bg(palette.accent_soft)
                         .text_xs()
-                        .text_color(palette.muted)
-                        .child(tr("settings.delete"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_custom_listener(id_for_del.clone(), cx);
-                        })),
-                ),
-        )
-        .into_any_element()
-}
-
-fn listener_scope_chip(
-    listener_id: &str,
-    allow_lan: bool,
-    label: SharedString,
-    current: bool,
-    palette: Palette,
-    cx: &mut Context<PureClash>,
-) -> AnyElement {
-    let active = allow_lan == current;
-    let id_owned = listener_id.to_owned();
-    let chip_id = SharedString::from(format!(
-        "listener-scope-{}-{}",
-        listener_id,
-        if allow_lan { "lan" } else { "local" }
-    ));
-
-    div()
-        .id(chip_id)
-        .h(px(24.0))
-        .px_2()
-        .rounded_sm()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .text_xs()
-        .font_medium()
-        .bg(if active {
-            palette.surface
-        } else {
-            palette.surface_alt
-        })
-        .text_color(if active {
-            palette.accent
-        } else {
-            palette.muted
-        })
-        .child(label)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.update_custom_listener_lan(id_owned.clone(), allow_lan, cx);
-        }))
-        .into_any_element()
-}
-
-fn listener_rule_chip(
-    listener_id: &str,
-    rule_val: Option<&'static str>,
-    label: SharedString,
-    current: Option<&str>,
-    palette: Palette,
-    cx: &mut Context<PureClash>,
-) -> AnyElement {
-    let active = match (rule_val, current) {
-        (None, None) => true,
-        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-        _ => false,
-    };
-    let id_owned = listener_id.to_owned();
-    let target_rule = rule_val.map(|s| s.to_owned());
-    let chip_id = SharedString::from(format!(
-        "listener-rule-{}-{}",
-        listener_id,
-        rule_val.unwrap_or("default")
-    ));
-
-    div()
-        .id(chip_id)
-        .h(px(24.0))
-        .px_2()
-        .rounded_sm()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .text_xs()
-        .font_medium()
-        .bg(if active {
-            palette.surface
-        } else {
-            palette.surface_alt
-        })
-        .text_color(if active {
-            palette.accent
-        } else {
-            palette.muted
-        })
-        .child(label)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.update_custom_listener_rule(id_owned.clone(), target_rule.clone(), cx);
-        }))
-        .into_any_element()
-}
-
-fn render_listener_add_form(
-    app: &PureClash,
-    palette: Palette,
-    cx: &mut Context<PureClash>,
-) -> AnyElement {
-    let current_type = app.listener_form_type.clone();
-    let current_allow_lan = app.listener_form_allow_lan;
-    let current_rule = app.listener_form_rule.clone();
-
-    div()
-        .mt_3()
-        .pt_2()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(140.0))
-                        .p_1p5()
-                        .rounded_sm()
-                        .bg(palette.surface_alt)
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_xs()
-                        .text_color(palette.text)
-                        .line_height(px(18.0))
-                        .child(app.listener_form_name.clone()),
-                )
-                .child(
-                    div()
-                        .w(px(90.0))
-                        .p_1p5()
-                        .rounded_sm()
-                        .bg(palette.surface_alt)
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_xs()
-                        .text_color(palette.text)
-                        .line_height(px(18.0))
-                        .child(app.listener_form_port.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .p_0p5()
-                        .rounded_sm()
-                        .bg(palette.surface_alt)
-                        .border_1()
-                        .border_color(palette.border)
-                        .child(form_type_option("http", &current_type, palette, cx))
-                        .child(form_type_option("socks", &current_type, palette, cx))
-                        .child(form_type_option("mixed", &current_type, palette, cx)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .p_0p5()
-                        .rounded_sm()
-                        .bg(palette.surface_alt)
-                        .border_1()
-                        .border_color(palette.border)
-                        .child(form_scope_option(
-                            false,
-                            tr("settings.listener_scope_local"),
-                            current_allow_lan,
-                            palette,
-                            cx,
-                        ))
-                        .child(form_scope_option(
-                            true,
-                            tr("settings.listener_scope_lan"),
-                            current_allow_lan,
-                            palette,
-                            cx,
-                        )),
+                        .font_medium()
+                        .text_color(palette.accent)
+                        .child(SharedString::from(badge)),
                 ),
         )
         .child(
             div()
+                .mt_2()
+                .min_h(px(56.0))
+                .py_2()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_2()
+                .gap_3()
+                .border_b_1()
+                .border_color(palette.border)
                 .child(
                     div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(palette.text)
+                                .child(tr("settings.inbound_scope")),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(tr("settings.inbound_scope_detail")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
                         .flex()
-                        .p_0p5()
+                        .p_1()
                         .rounded_sm()
                         .bg(palette.surface_alt)
                         .border_1()
                         .border_color(palette.border)
-                        .child(form_rule_option(
-                            None,
-                            tr("settings.listener_mode_default"),
-                            current_rule.as_deref(),
+                        .child(inbound_scope_chip(
+                            false,
+                            tr("settings.listener_scope_local"),
+                            inbound.allow_lan,
                             palette,
                             cx,
                         ))
-                        .child(form_rule_option(
-                            Some("rule"),
-                            tr("settings.listener_mode_rule"),
-                            current_rule.as_deref(),
-                            palette,
-                            cx,
-                        ))
-                        .child(form_rule_option(
-                            Some("global"),
-                            tr("settings.listener_mode_global"),
-                            current_rule.as_deref(),
-                            palette,
-                            cx,
-                        ))
-                        .child(form_rule_option(
-                            Some("direct"),
-                            tr("settings.listener_mode_direct"),
-                            current_rule.as_deref(),
+                        .child(inbound_scope_chip(
+                            true,
+                            tr("settings.listener_scope_lan"),
+                            inbound.allow_lan,
                             palette,
                             cx,
                         )),
+                ),
+        )
+        .child(
+            div()
+                .min_h(px(56.0))
+                .py_2()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .border_b_1()
+                .border_color(palette.border)
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(palette.text)
+                                .child(tr("settings.inbound_protocol")),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(tr("settings.inbound_protocol_detail")),
+                        ),
                 )
                 .child(
                     div()
-                        .id("add-custom-listener-btn")
-                        .h(px(28.0))
-                        .px_3()
+                        .flex_shrink_0()
+                        .flex()
+                        .p_1()
                         .rounded_sm()
+                        .bg(palette.surface_alt)
+                        .border_1()
+                        .border_color(palette.border)
+                        .children(InboundProtocol::all().into_iter().map(|proto| {
+                            inbound_protocol_chip(proto, inbound.protocol, palette, cx)
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .min_h(px(56.0))
+                .py_2()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .border_b_1()
+                .border_color(palette.border)
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(palette.text)
+                                .child(tr("settings.inbound_port")),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(tr("settings.inbound_port_detail")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .cursor_pointer()
-                        .bg(palette.accent)
-                        .text_xs()
-                        .font_medium()
-                        .text_color(palette.surface)
-                        .child(icon(ICON_PLUS, palette.surface, 13.0))
-                        .child(tr("settings.save_and_reload"))
-                        .on_click(cx.listener(|this, _, _, cx| this.add_custom_listener(cx))),
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(96.0))
+                                .h(px(30.0))
+                                .px_2()
+                                .rounded_sm()
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(palette.text)
+                                .child(app.inbound_port_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("settings-inbound-apply-port")
+                                .h(px(30.0))
+                                .px_3()
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .bg(palette.accent)
+                                .text_xs()
+                                .font_medium()
+                                .text_color(palette.surface)
+                                .child(tr("settings.inbound_apply_port"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.apply_inbound_port(cx);
+                                })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .pt_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(palette.text)
+                                        .child(tr("settings.proxy_env")),
+                                )
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .text_xs()
+                                        .text_color(palette.muted)
+                                        .child(tr("settings.proxy_env_detail")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .p_1()
+                                .rounded_sm()
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .children(ProxyEnvShell::all().into_iter().map(|shell| {
+                                    proxy_shell_chip(shell, selected_shell, palette, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .p_2p5()
+                        .rounded_sm()
+                        .bg(palette.surface_alt)
+                        .border_1()
+                        .border_color(palette.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child({
+                            let preview = div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(palette.text)
+                                .child(SharedString::from(proxy_command));
+                            #[cfg(target_os = "windows")]
+                            let preview = preview.font_family("Consolas");
+                            #[cfg(target_os = "macos")]
+                            let preview = preview.font_family("Menlo");
+                            preview
+                        })
+                        .child(
+                            div()
+                                .id("settings-copy-proxy-env")
+                                .h(px(28.0))
+                                .px_3()
+                                .flex_shrink_0()
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .bg(if app.proxy_env_copied {
+                                    palette.success_soft
+                                } else {
+                                    palette.accent_soft
+                                })
+                                .border_1()
+                                .border_color(if app.proxy_env_copied {
+                                    palette.success
+                                } else {
+                                    palette.accent
+                                })
+                                .text_xs()
+                                .font_medium()
+                                .text_color(if app.proxy_env_copied {
+                                    palette.success
+                                } else {
+                                    palette.accent
+                                })
+                                .child(if app.proxy_env_copied {
+                                    tr("settings.proxy_env_copied")
+                                } else {
+                                    tr("settings.proxy_env_copy")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.copy_proxy_env_command(cx);
+                                })),
+                        ),
                 ),
         )
         .into_any_element()
 }
 
-fn form_scope_option(
+fn inbound_scope_chip(
     allow_lan: bool,
     label: SharedString,
     current: bool,
@@ -1097,13 +1014,13 @@ fn form_scope_option(
 ) -> AnyElement {
     let active = allow_lan == current;
     let id = if allow_lan {
-        "form-listener-scope-lan"
+        "inbound-scope-lan"
     } else {
-        "form-listener-scope-local"
+        "inbound-scope-local"
     };
     div()
         .id(id)
-        .h(px(24.0))
+        .h(px(26.0))
         .px_2p5()
         .rounded_sm()
         .flex()
@@ -1124,23 +1041,26 @@ fn form_scope_option(
         })
         .child(label)
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.set_listener_form_allow_lan(allow_lan, cx);
+            this.set_inbound_allow_lan(allow_lan, cx);
         }))
         .into_any_element()
 }
 
-fn form_type_option(
-    type_name: &'static str,
-    current: &str,
+fn inbound_protocol_chip(
+    protocol: InboundProtocol,
+    current: InboundProtocol,
     palette: Palette,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
-    let active = current == type_name;
+    let active = protocol == current;
+    let id = match protocol {
+        InboundProtocol::Mixed => "inbound-proto-mixed",
+        InboundProtocol::Http => "inbound-proto-http",
+        InboundProtocol::Socks => "inbound-proto-socks",
+    };
     div()
-        .id(SharedString::from(format!(
-            "form-listener-type-{type_name}"
-        )))
-        .h(px(24.0))
+        .id(id)
+        .h(px(26.0))
         .px_2p5()
         .rounded_sm()
         .flex()
@@ -1159,30 +1079,27 @@ fn form_type_option(
         } else {
             palette.muted
         })
-        .child(type_name)
+        .child(protocol.label())
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.set_listener_form_type(type_name.to_owned(), cx);
+            this.set_inbound_protocol(protocol, cx);
         }))
         .into_any_element()
 }
 
-fn form_rule_option(
-    rule_val: Option<&'static str>,
-    label: SharedString,
-    current: Option<&str>,
+fn proxy_shell_chip(
+    shell: ProxyEnvShell,
+    current: ProxyEnvShell,
     palette: Palette,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
-    let active = match (rule_val, current) {
-        (None, None) => true,
-        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-        _ => false,
+    let active = shell == current;
+    let id = match shell {
+        ProxyEnvShell::PowerShell => "proxy-shell-powershell",
+        ProxyEnvShell::Cmd => "proxy-shell-cmd",
+        ProxyEnvShell::Bash => "proxy-shell-bash",
+        ProxyEnvShell::Fish => "proxy-shell-fish",
+        ProxyEnvShell::Nushell => "proxy-shell-nushell",
     };
-    let target = rule_val.map(|s| s.to_owned());
-    let id = SharedString::from(format!(
-        "form-listener-rule-{}",
-        rule_val.unwrap_or("default")
-    ));
     div()
         .id(id)
         .h(px(24.0))
@@ -1204,9 +1121,9 @@ fn form_rule_option(
         } else {
             palette.muted
         })
-        .child(label)
+        .child(shell.label())
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.set_listener_form_rule(target.clone(), cx);
+            this.set_proxy_env_shell(shell, cx);
         }))
         .into_any_element()
 }

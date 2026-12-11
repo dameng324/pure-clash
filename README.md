@@ -25,9 +25,9 @@ A clean, fast native desktop client for [Mihomo](https://github.com/MetaCubeX/mi
 - **Profiles & subscriptions** — Built-in DIRECT default profile, URL subscriptions with scheduled auto-updates, local YAML import, custom ordering, inline editing, and external default-editor modification with one-click validation & apply
 - **Proxies & latency testing** — Grouped proxy selection, live Rule / Global / Direct switching, remembered mode and node choices, and per-node or per-group delay tests
 - **Connections & traffic** — Live connection list with search, TCP/UDP filtering, column sorting, pause/resume inspection, close single or all connections, and real-time speed overview
-- **Runtime config & directory shortcuts** — Read-only active `runtime.yaml` viewer with YAML syntax highlighting, search, and copy, plus one-click directory opening in Settings
-- **System proxy & TUN** — Independent system proxy and TUN switches, selectable TUN stacks (`mips`, `mixed`, `system`, `gvisor`), and automatic restoration of original proxy settings
-- **Custom inbound listeners** — Extra `http`, `socks`, and `mixed` ports with independent routing modes and local-only (`127.0.0.1`) or LAN (`0.0.0.0`) access
+- **Runtime config & directory shortcuts** — Read-only active `runtime.yaml` section in Settings with YAML syntax highlighting, search, and copy, plus one-click directory opening
+- **Editable inbound & proxy command copy** — Directly configure listen scope (`127.0.0.1` / LAN), protocol (`Mixed` / `HTTP` / `SOCKS`), and port, and copy terminal proxy commands for PowerShell, CMD, Bash, Fish, and Nushell
+- **System proxy & TUN** — Independent system proxy and TUN controls in the titlebar, selectable TUN stacks (`mips`, `mixed`, `system`, `gvisor`), and automatic restoration of original proxy settings
 - **Offline Geo databases** — Bundled `GeoSite.dat`, `GeoIP.dat`, and `Country.mmdb` ready offline, with one-click updates in Settings
 - **In-app updates** — Automatic update checks, collapsible release notes for newer versions, and in-app download & installation
 - **Desktop integration** — System tray (with a live traffic & mode-switch hover card on Windows), launch at login, close to tray, single instance, light/dark themes, and Chinese/English UI

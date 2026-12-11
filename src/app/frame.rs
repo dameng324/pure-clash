@@ -1,7 +1,7 @@
 //! 窗口框架渲染：标题栏、内核与集成状态徽标、窗口控制按钮，
 //! 以及 Linux 客户端装饰（圆角、阴影、拖拽缩放热区）。
 
-use gpui::{AnyElement, Context, SharedString, Styled, Window, div, px};
+use gpui::{AnyElement, ClickEvent, Context, SharedString, Styled, Window, div, px};
 
 #[cfg(target_os = "windows")]
 use gpui::WindowControlArea;
@@ -272,16 +272,20 @@ pub(super) fn render_titlebar(
         .border_b_1()
         .border_color(palette.border)
         .child(titlebar_content)
-        .child(core_status(app, palette))
-        .child(system_flag_pill(
+        .child(core_status_toggle(app, palette, cx))
+        .child(system_flag_toggle(
+            "titlebar-system-proxy",
             tr("status.system_proxy"),
             app.system_proxy,
             palette,
+            cx.listener(|this, _, _, cx| this.toggle_system_proxy(cx)),
         ))
-        .child(system_flag_pill(
+        .child(system_flag_toggle(
+            "titlebar-tun",
             tr("status.tun"),
             app.tun_switch_state(),
             palette,
+            cx.listener(|this, _, _, cx| this.toggle_tun(cx)),
         ))
         .child(language_button(app.config.language, palette, cx))
         .child(theme_button(app.config.theme.is_dark(), palette, cx));
@@ -407,7 +411,11 @@ fn theme_button(dark_mode: bool, palette: Palette, cx: &mut Context<PureClash>) 
         .into_any_element()
 }
 
-fn core_status(app: &PureClash, palette: Palette) -> AnyElement {
+fn core_status_toggle(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
     let (label, color, dot) = match app.core_state {
         // 运行中附带当前运行模式，如"内核运行中:[规则]"。
         CoreState::Running => (
@@ -418,7 +426,9 @@ fn core_status(app: &PureClash, palette: Palette) -> AnyElement {
         CoreState::Starting => (tr("app.core_starting"), palette.accent, palette.accent),
         CoreState::Stopped => (tr("app.core_stopped"), palette.muted, palette.muted),
     };
+    let operable = app.core_operable();
     div()
+        .id("titlebar-core-toggle")
         .h(px(28.0))
         .px_3()
         .mr_2()
@@ -431,19 +441,32 @@ fn core_status(app: &PureClash, palette: Palette) -> AnyElement {
         } else {
             palette.surface_alt
         })
+        .border_1()
+        .border_color(if app.mihomo_running() {
+            palette.success
+        } else {
+            palette.border
+        })
         .text_xs()
         .font_medium()
         .text_color(color)
+        .when(operable, |pill| {
+            pill.cursor_pointer()
+                .hover(|style| style.bg(palette.accent_soft))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_core(cx)))
+        })
         .child(div().size_2().rounded_full().bg(dot))
         .child(label)
         .into_any_element()
 }
 
-/// 标题栏的系统代理 / TUN 状态徽标：与内核状态同款胶囊样式。
-fn system_flag_pill(
+/// 标题栏的可交互系统代理 / TUN 开关胶囊：合并状态显示与一键启停操作。
+fn system_flag_toggle(
+    id: &'static str,
     label: SharedString,
     state: impl Into<SwitchState>,
     palette: Palette,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let state = state.into();
     let enabled = state == SwitchState::On;
@@ -456,6 +479,7 @@ fn system_flag_pill(
         (palette.muted, palette.muted)
     };
     div()
+        .id(id)
         .h(px(28.0))
         .px_3()
         .mr_2()
@@ -463,12 +487,25 @@ fn system_flag_pill(
         .flex()
         .items_center()
         .gap_2()
+        .when(!pending, |pill| {
+            pill.cursor_pointer()
+                .hover(|style| style.bg(palette.surface_alt))
+                .on_click(on_toggle)
+        })
         .bg(if pending {
             palette.accent_soft
         } else if enabled {
             palette.success_soft
         } else {
             palette.surface_alt
+        })
+        .border_1()
+        .border_color(if pending {
+            palette.accent
+        } else if enabled {
+            palette.success
+        } else {
+            palette.border
         })
         .text_xs()
         .font_medium()

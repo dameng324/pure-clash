@@ -115,54 +115,79 @@ pub(crate) fn capture_system_proxy() -> Result<SystemProxySnapshot> {
     }
 }
 
-/// 将系统代理指向指定的监听端点（支持独立 http/socks 端点，未独立指定时回退到统一 server）。
+/// 将系统代理指向指定的监听端点（支持独立 http/socks 端点或纯 SOCKS 端点）。
 pub(crate) fn set_system_proxy_endpoints(
     http_server: &str,
     socks_server: Option<&str>,
 ) -> Result<()> {
     match detect_desktop_kind()? {
         DesktopKind::GSettings(prefix) => {
-            let (http_host, http_port) = parse_proxy_server(http_server)?;
-            let http_host_val = gvariant_string(&http_host);
-            let http_port_val = http_port.to_string();
-
-            let (socks_host_val, socks_port_val) = if let Some(socks_server) = socks_server {
+            if http_server.is_empty() {
+                for protocol in ["http", "https", "ftp"] {
+                    let schema = schema_name(&prefix, protocol);
+                    gsettings_set(&schema, "host", "''")?;
+                    gsettings_set(&schema, "port", "0")?;
+                }
+                let socks_server = socks_server.ok_or_else(|| anyhow!("缺少有效的代理端点地址"))?;
                 let (socks_host, socks_port) = parse_proxy_server(socks_server)?;
-                (gvariant_string(&socks_host), socks_port.to_string())
+                let socks_schema = schema_name(&prefix, "socks");
+                gsettings_set(&socks_schema, "host", &gvariant_string(&socks_host))?;
+                gsettings_set(&socks_schema, "port", &socks_port.to_string())?;
             } else {
-                (http_host_val.clone(), http_port_val.clone())
-            };
+                let (http_host, http_port) = parse_proxy_server(http_server)?;
+                let http_host_val = gvariant_string(&http_host);
+                let http_port_val = http_port.to_string();
 
-            for protocol in ["http", "https", "ftp"] {
-                let schema = schema_name(&prefix, protocol);
-                gsettings_set(&schema, "host", &http_host_val)?;
-                gsettings_set(&schema, "port", &http_port_val)?;
+                let (socks_host_val, socks_port_val) = if let Some(socks_server) = socks_server {
+                    let (socks_host, socks_port) = parse_proxy_server(socks_server)?;
+                    (gvariant_string(&socks_host), socks_port.to_string())
+                } else {
+                    (http_host_val.clone(), http_port_val.clone())
+                };
+
+                for protocol in ["http", "https", "ftp"] {
+                    let schema = schema_name(&prefix, protocol);
+                    gsettings_set(&schema, "host", &http_host_val)?;
+                    gsettings_set(&schema, "port", &http_port_val)?;
+                }
+                let socks_schema = schema_name(&prefix, "socks");
+                gsettings_set(&socks_schema, "host", &socks_host_val)?;
+                gsettings_set(&socks_schema, "port", &socks_port_val)?;
             }
-            let socks_schema = schema_name(&prefix, "socks");
-            gsettings_set(&socks_schema, "host", &socks_host_val)?;
-            gsettings_set(&socks_schema, "port", &socks_port_val)?;
 
             gsettings_set(&schema_name(&prefix, "http"), "use-authentication", "false")?;
             gsettings_set(&prefix, "use-same-proxy", "false")?;
             gsettings_set(&prefix, "mode", "'manual'")
         }
         DesktopKind::Kde(tool) => {
-            let (http_host, http_port) = parse_proxy_server(http_server)?;
-            let (socks_host, socks_port) = if let Some(socks) = socks_server {
-                parse_proxy_server(socks)?
+            if http_server.is_empty() {
+                let socks_server = socks_server.ok_or_else(|| anyhow!("缺少有效的代理端点地址"))?;
+                let (socks_host, socks_port) = parse_proxy_server(socks_server)?;
+                let socks_uri = format!("socks://{socks_host} {socks_port}");
+
+                kde_write_config(tool, KDE_PROXY_GROUP, "ProxyType", "1")?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "httpProxy", "")?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "httpsProxy", "")?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "ftpProxy", "")?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "socksProxy", &socks_uri)?;
             } else {
-                (http_host.clone(), http_port)
-            };
+                let (http_host, http_port) = parse_proxy_server(http_server)?;
+                let (socks_host, socks_port) = if let Some(socks) = socks_server {
+                    parse_proxy_server(socks)?
+                } else {
+                    (http_host.clone(), http_port)
+                };
 
-            // KDE 格式: http://host port 或 http://host:port (kioslave 兼容 http://host port)
-            let http_uri = format!("http://{http_host} {http_port}");
-            let socks_uri = format!("socks://{socks_host} {socks_port}");
+                // KDE 格式: http://host port 或 http://host:port (kioslave 兼容 http://host port)
+                let http_uri = format!("http://{http_host} {http_port}");
+                let socks_uri = format!("socks://{socks_host} {socks_port}");
 
-            kde_write_config(tool, KDE_PROXY_GROUP, "ProxyType", "1")?;
-            kde_write_config(tool, KDE_PROXY_GROUP, "httpProxy", &http_uri)?;
-            kde_write_config(tool, KDE_PROXY_GROUP, "httpsProxy", &http_uri)?;
-            kde_write_config(tool, KDE_PROXY_GROUP, "ftpProxy", &http_uri)?;
-            kde_write_config(tool, KDE_PROXY_GROUP, "socksProxy", &socks_uri)?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "ProxyType", "1")?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "httpProxy", &http_uri)?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "httpsProxy", &http_uri)?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "ftpProxy", &http_uri)?;
+                kde_write_config(tool, KDE_PROXY_GROUP, "socksProxy", &socks_uri)?;
+            }
 
             kde_notify_kio_reload();
             Ok(())

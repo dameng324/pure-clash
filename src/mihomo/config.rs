@@ -11,7 +11,7 @@ use serde_yaml::{Mapping, Value};
 use uuid::Uuid;
 
 use super::controller::Mode;
-use crate::config::{CustomListener, TunStack};
+use crate::config::{InboundConfig, InboundProtocol, TunStack};
 use crate::platform::AppPaths;
 
 pub(crate) const SUBSCRIPTION_DIRECT_LISTENER: &str = "pure-clash-subscription-direct";
@@ -22,8 +22,8 @@ pub(crate) struct LocalBaseline {
     /// 用户选择的运行模式（rule/global/direct）；缺失或未知值回退规则模式。
     /// 保存到 local.yaml，所有订阅合并与内核重启均沿用此选择。
     pub(crate) mode: Mode,
-    /// 本地代理混合监听端口。
-    pub(crate) mixed_port: u16,
+    /// 客户端入站监听配置（端口、Mixed/HTTP/SOCKS 协议与仅本地/局域网范围）。
+    pub(crate) inbound: InboundConfig,
     /// TUN 下订阅重试使用的回环直连入口，不显示在用户监听列表中。
     pub(crate) subscription_direct_port: u16,
     /// external controller 监听地址（仅回环）。
@@ -37,8 +37,6 @@ pub(crate) struct LocalBaseline {
     /// 强制进程匹配开关；开启时向 runtime 注入 `find-process-mode: always`，
     /// 由 app.json 的开关在启动时对齐到基线。
     pub(crate) find_process_always: bool,
-    /// 用户自定义入站监听列表。
-    pub(crate) listeners: Vec<CustomListener>,
 }
 
 /// 读取或生成客户端本地基线文件。
@@ -61,14 +59,13 @@ pub(crate) fn ensure_baseline(paths: &AppPaths) -> Result<LocalBaseline> {
 
     let baseline = LocalBaseline {
         mode: Mode::Rule,
-        mixed_port: 7890,
+        inbound: InboundConfig::default(),
         subscription_direct_port: unused_local_port()?,
         controller_addr: "127.0.0.1:9097".to_owned(),
         secret: Uuid::new_v4().to_string(),
         tun_enable: false,
         tun_stack: TunStack::default(),
         find_process_always: false,
-        listeners: Vec::new(),
     };
     crate::platform::file::atomic_write(file, baseline.to_yaml().as_bytes())
         .with_context(|| format!("无法写入本地基线配置：{}", file.display()))?;
@@ -92,14 +89,13 @@ impl LocalBaseline {
             return Ok(None);
         }
         let is_configured_port = |port| {
-            port == self.mixed_port
+            port == self.inbound.port
                 || self
                     .controller_addr
                     .rsplit(':')
                     .next()
                     .and_then(|p| p.parse::<u16>().ok())
                     == Some(port)
-                || self.listeners.iter().any(|listener| listener.port == port)
         };
         if !is_configured_port(self.subscription_direct_port)
             && let Ok(listener) =
@@ -128,6 +124,10 @@ impl LocalBaseline {
         )
     }
 
+    pub(crate) fn local_proxy_url(&self) -> String {
+        self.inbound.local_proxy_url()
+    }
+
     /// 序列化为 YAML 文本；secret 随文件落盘，调用方不得写日志。
     fn to_yaml(&self) -> String {
         let mut mapping = Mapping::new();
@@ -140,18 +140,23 @@ impl LocalBaseline {
         let mut set = |key: &str, value: Value| {
             mapping.insert(Value::from(key), value);
         };
-        // 本地监听字段：订阅不得打开额外端口或允许局域网访问。
-        set("mixed-port", Value::from(self.mixed_port));
+        // 本地入站端口与监听范围一律以客户端设置为准，阻止订阅静默修改。
+        let (mixed_port, http_port, socks_port) = match self.inbound.protocol {
+            InboundProtocol::Mixed => (self.inbound.port, 0, 0),
+            InboundProtocol::Http => (0, self.inbound.port, 0),
+            InboundProtocol::Socks => (0, 0, self.inbound.port),
+        };
+        set("mixed-port", Value::from(mixed_port));
         set(
             "subscription-direct-port",
             Value::from(self.subscription_direct_port),
         );
-        set("port", Value::from(0));
-        set("socks-port", Value::from(0));
+        set("port", Value::from(http_port));
+        set("socks-port", Value::from(socks_port));
         set("redir-port", Value::from(0));
         set("tproxy-port", Value::from(0));
-        set("allow-lan", Value::from(false));
-        set("bind-address", Value::from("127.0.0.1"));
+        set("allow-lan", Value::from(self.inbound.allow_lan));
+        set("bind-address", Value::from(self.inbound.bind_address()));
         // 行为默认值由客户端控制。
         set("mode", Value::from(self.mode.as_str()));
         set("log-level", Value::from("info"));
@@ -269,33 +274,8 @@ impl LocalBaseline {
         );
         set("secret", Value::from(self.secret.clone()));
 
-        // 自定义入站监听列表；显式写入 listen，避免 Mihomo 默认绑定 0.0.0.0 意外暴露局域网。
-        if !self.listeners.is_empty() {
-            let seq: Vec<Value> = self
-                .listeners
-                .iter()
-                .map(|listener| {
-                    let mut item = Mapping::new();
-                    item.insert(Value::from("name"), Value::from(listener.name.clone()));
-                    item.insert(
-                        Value::from("type"),
-                        Value::from(listener.listener_type.clone()),
-                    );
-                    item.insert(Value::from("listen"), Value::from(listener.listen_addr()));
-                    item.insert(Value::from("port"), Value::from(listener.port));
-                    if let Some(rule) = &listener.rule {
-                        item.insert(Value::from("rule"), Value::from(rule.clone()));
-                    }
-                    if let Some(proxy) = &listener.proxy {
-                        item.insert(Value::from("proxy"), Value::from(proxy.clone()));
-                    }
-                    Value::Mapping(item)
-                })
-                .collect();
-            set("listeners", Value::Sequence(seq));
-        } else {
-            mapping.remove(Value::from("listeners"));
-        }
+        // 移除订阅可能自带的 listeners，仅在开启 TUN 时注入内部直连 SOCKS 入口。
+        mapping.remove(Value::from("listeners"));
         if self.tun_enable {
             // 单独指定 DIRECT 优先于全局模式和普通规则，不需要关闭 TUN 或改用户选择。
             // 只监听回环并沿用安装级随机凭据，避免局域网或未认证客户端使用此入口。
@@ -334,11 +314,43 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
         .as_mapping()
         .ok_or_else(|| anyhow::anyhow!("基线配置必须是 YAML 映射"))?;
 
-    let mixed_port = mapping
-        .get(Value::from("mixed-port"))
-        .and_then(Value::as_u64)
-        .filter(|port| *port > 0 && *port <= u16::MAX as u64)
-        .ok_or_else(|| anyhow::anyhow!("基线配置缺少有效的 mixed-port"))?;
+    let read_port = |key: &str| -> Option<u16> {
+        mapping
+            .get(Value::from(key))
+            .and_then(Value::as_u64)
+            .filter(|port| *port > 0 && *port <= u16::MAX as u64)
+            .map(|port| port as u16)
+    };
+    let inbound = if let Some(port) = read_port("mixed-port") {
+        InboundConfig {
+            port,
+            protocol: InboundProtocol::Mixed,
+            allow_lan: mapping
+                .get(Value::from("allow-lan"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    } else if let Some(port) = read_port("port") {
+        InboundConfig {
+            port,
+            protocol: InboundProtocol::Http,
+            allow_lan: mapping
+                .get(Value::from("allow-lan"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    } else if let Some(port) = read_port("socks-port") {
+        InboundConfig {
+            port,
+            protocol: InboundProtocol::Socks,
+            allow_lan: mapping
+                .get(Value::from("allow-lan"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    } else {
+        anyhow::bail!("基线配置缺少有效的 mixed-port / port / socks-port");
+    };
     let controller_addr = mapping
         .get(Value::from("external-controller"))
         .and_then(Value::as_str)
@@ -367,39 +379,6 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
         .and_then(Value::as_str)
         .is_some_and(|mode| mode.eq_ignore_ascii_case("always"));
 
-    let listeners = mapping
-        .get(Value::from("listeners"))
-        .and_then(Value::as_sequence)
-        .map(|seq| {
-            seq.iter()
-                .filter_map(|item| {
-                    let map = item.as_mapping()?;
-                    let name = map.get("name")?.as_str()?.to_owned();
-                    if name == SUBSCRIPTION_DIRECT_LISTENER {
-                        return None;
-                    }
-                    let listener_type = map.get("type")?.as_str()?.to_owned();
-                    let port = map.get("port")?.as_u64()? as u16;
-                    let allow_lan = map
-                        .get("listen")
-                        .and_then(Value::as_str)
-                        .is_some_and(|addr| addr == "0.0.0.0" || addr == "::");
-                    let rule = map.get("rule").and_then(Value::as_str).map(str::to_owned);
-                    let proxy = map.get("proxy").and_then(Value::as_str).map(str::to_owned);
-                    Some(CustomListener {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        name,
-                        listener_type,
-                        port,
-                        allow_lan,
-                        rule,
-                        proxy,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
     Ok(LocalBaseline {
         mode: Mode::from_str(
             mapping
@@ -407,7 +386,7 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
                 .and_then(Value::as_str)
                 .unwrap_or("rule"),
         ),
-        mixed_port: mixed_port as u16,
+        inbound,
         subscription_direct_port: match mapping.get("subscription-direct-port") {
             Some(port) => {
                 port.as_u64()
@@ -421,7 +400,6 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
         tun_enable,
         tun_stack,
         find_process_always,
-        listeners,
     })
 }
 
@@ -429,19 +407,15 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
 ///
 /// 返回合并后的 YAML 文本供内核 `-t` 校验；不写任何文件。
 pub(crate) fn merge_runtime(profile_yaml: &str, baseline: &LocalBaseline) -> Result<String> {
-    if baseline.subscription_direct_port == baseline.mixed_port
+    if baseline.subscription_direct_port == baseline.inbound.port
         || baseline
             .controller_addr
             .rsplit(':')
             .next()
             .and_then(|port| port.parse::<u16>().ok())
             == Some(baseline.subscription_direct_port)
-        || baseline.listeners.iter().any(|listener| {
-            listener.port == baseline.subscription_direct_port
-                || listener.name == SUBSCRIPTION_DIRECT_LISTENER
-        })
     {
-        bail!("自定义监听不能占用订阅直连入口的名称或端口");
+        bail!("入站端口不能与订阅直连入口端口冲突");
     }
     let profile = parse_profile(profile_yaml)?;
     let mut mapping = profile;
@@ -605,40 +579,21 @@ fn node_endpoints_from_yaml(runtime_yaml: &str) -> std::collections::HashMap<Str
         .collect()
 }
 
-/// 校验配置中的自定义监听设置：端口范围必须合法，且相互之间及与 controller、mixed-port 不得冲突。
-pub(crate) fn validate_listeners(
-    mixed_port: u16,
-    controller_addr: &str,
-    listeners: &[CustomListener],
-) -> Result<()> {
-    let mut used_ports = std::collections::HashSet::new();
-    used_ports.insert(mixed_port);
-
-    if let Ok(addr) = controller_addr.parse::<std::net::SocketAddr>() {
-        used_ports.insert(addr.port());
-    } else if let Some(port_str) = controller_addr.rsplit(':').next()
-        && let Ok(port) = port_str.parse::<u16>()
-    {
-        used_ports.insert(port);
+/// 校验入站监听端口范围及与 controller 端口的冲突。
+pub(crate) fn validate_inbound(inbound: &InboundConfig, controller_addr: &str) -> Result<()> {
+    if inbound.port < 1024 {
+        bail!("监听端口必须落在 1024..=65535 范围内");
     }
-
-    for listener in listeners {
-        if listener.port == 0 {
-            bail!("监听端口不能为 0：{}", listener.name);
-        }
-        if !used_ports.insert(listener.port) {
-            bail!("监听端口冲突（端口 {} 已被占用）", listener.port);
-        }
-        let valid_types = ["mixed", "http", "socks"];
-        if !valid_types.contains(&listener.listener_type.as_str()) {
-            bail!("不支持的监听类型：{}", listener.listener_type);
-        }
-        if let Some(rule) = &listener.rule {
-            let valid_rules = ["rule", "global", "direct"];
-            if !valid_rules.contains(&rule.to_ascii_lowercase().as_str()) {
-                bail!("不支持的规则路由模式：{}", rule);
-            }
-        }
+    let controller_port = if let Ok(addr) = controller_addr.parse::<std::net::SocketAddr>() {
+        Some(addr.port())
+    } else {
+        controller_addr
+            .rsplit(':')
+            .next()
+            .and_then(|port_str| port_str.parse::<u16>().ok())
+    };
+    if controller_port == Some(inbound.port) {
+        bail!("监听端口不能与控制器端口（{}）相同", inbound.port);
     }
     Ok(())
 }
@@ -689,14 +644,13 @@ mod tests {
     fn baseline() -> LocalBaseline {
         LocalBaseline {
             mode: Mode::Rule,
-            mixed_port: 7890,
+            inbound: InboundConfig::default(),
             subscription_direct_port: 17899,
             controller_addr: "127.0.0.1:9097".to_owned(),
             secret: "test-secret".to_owned(),
             tun_enable: false,
             tun_stack: TunStack::default(),
             find_process_always: false,
-            listeners: Vec::new(),
         }
     }
 
@@ -1280,47 +1234,44 @@ rules:
     }
 
     #[test]
-    fn baseline_with_custom_listeners_serializes_and_roundtrips() {
-        let mut b = baseline();
-        b.listeners = vec![
-            CustomListener {
-                id: "1".to_string(),
-                name: "http-in".to_string(),
-                listener_type: "http".to_string(),
-                port: 7891,
-                allow_lan: false,
-                rule: Some("direct".to_string()),
-                proxy: None,
-            },
-            CustomListener {
-                id: "2".to_string(),
-                name: "socks-in".to_string(),
-                listener_type: "socks".to_string(),
-                port: 7892,
-                allow_lan: true,
-                rule: None,
-                proxy: Some("DIRECT".to_string()),
-            },
-        ];
-        let yaml = b.to_yaml();
-        assert!(yaml.contains("name: http-in"));
-        assert!(yaml.contains("listen: 127.0.0.1"));
-        assert!(yaml.contains("port: 7891"));
-        assert!(yaml.contains("rule: direct"));
-        assert!(yaml.contains("name: socks-in"));
-        assert!(yaml.contains("listen: 0.0.0.0"));
-        assert!(yaml.contains("proxy: DIRECT"));
+    fn baseline_inbound_protocols_and_lan_roundtrip() {
+        for (protocol, allow_lan, expected_bind) in [
+            (InboundProtocol::Mixed, false, "127.0.0.1"),
+            (InboundProtocol::Http, true, "*"),
+            (InboundProtocol::Socks, true, "*"),
+        ] {
+            let mut b = baseline();
+            b.inbound = InboundConfig {
+                port: 7895,
+                protocol,
+                allow_lan,
+            };
+            let yaml = b.to_yaml();
+            let restored = parse_baseline(&yaml).expect("入站配置应能从 local.yaml 完整回读");
+            assert_eq!(restored.inbound, b.inbound);
 
-        let restored = parse_baseline(&yaml).expect("自定义监听应能回读");
-        assert_eq!(restored.listeners.len(), 2);
-        assert_eq!(restored.listeners[0].name, "http-in");
-        assert_eq!(restored.listeners[0].port, 7891);
-        assert!(!restored.listeners[0].allow_lan);
-        assert_eq!(restored.listeners[0].rule.as_deref(), Some("direct"));
-        assert_eq!(restored.listeners[1].name, "socks-in");
-        assert_eq!(restored.listeners[1].port, 7892);
-        assert!(restored.listeners[1].allow_lan);
-        assert_eq!(restored.listeners[1].proxy.as_deref(), Some("DIRECT"));
+            let merged = merge_runtime("rules:\n  - MATCH,DIRECT\n", &b).expect("应完成合并");
+            let value: Value = serde_yaml::from_str(&merged).expect("合并产物应是有效 YAML");
+            assert_eq!(value["allow-lan"].as_bool(), Some(allow_lan));
+            assert_eq!(value["bind-address"].as_str(), Some(expected_bind));
+            match protocol {
+                InboundProtocol::Mixed => {
+                    assert_eq!(value["mixed-port"].as_u64(), Some(7895));
+                    assert_eq!(value["port"].as_u64(), Some(0));
+                    assert_eq!(value["socks-port"].as_u64(), Some(0));
+                }
+                InboundProtocol::Http => {
+                    assert_eq!(value["mixed-port"].as_u64(), Some(0));
+                    assert_eq!(value["port"].as_u64(), Some(7895));
+                    assert_eq!(value["socks-port"].as_u64(), Some(0));
+                }
+                InboundProtocol::Socks => {
+                    assert_eq!(value["mixed-port"].as_u64(), Some(0));
+                    assert_eq!(value["port"].as_u64(), Some(0));
+                    assert_eq!(value["socks-port"].as_u64(), Some(7895));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1343,31 +1294,18 @@ rules:
         drop(reservation);
 
         // 配置中尚未启动的监听也属于冲突，不能只检查操作系统是否已经占用。
-        local.mixed_port = available;
+        local.inbound.port = available;
         let reservation = local.reserve_subscription_direct_port().unwrap();
         assert_ne!(local.subscription_direct_port, available);
         drop(reservation);
         local.controller_addr = format!("127.0.0.1:{}", local.subscription_direct_port);
-        let previous = local.subscription_direct_port;
-        let reservation = local.reserve_subscription_direct_port().unwrap();
-        assert_ne!(local.subscription_direct_port, previous);
-        drop(reservation);
-        local.listeners.push(CustomListener {
-            id: "test".into(),
-            name: "test".into(),
-            listener_type: "http".into(),
-            port: local.subscription_direct_port,
-            allow_lan: false,
-            rule: None,
-            proxy: None,
-        });
         let previous = local.subscription_direct_port;
         let _reservation = local.reserve_subscription_direct_port().unwrap();
         assert_ne!(local.subscription_direct_port, previous);
     }
 
     #[test]
-    fn subscription_direct_port_migrates_once_and_rejects_listener_conflicts() {
+    fn subscription_direct_port_migrates_once_and_rejects_inbound_conflicts() {
         let root = std::env::temp_dir().join(format!("pure-clash-direct-port-{}", Uuid::new_v4()));
         let paths = AppPaths::portable(&root);
         fs::create_dir_all(&paths.mihomo_config_dir).unwrap();
@@ -1393,89 +1331,36 @@ rules:
             "https://223.5.5.5/dns-query#DIRECT"
         );
         assert_eq!(parse_baseline(&local.to_yaml()).unwrap(), local);
-        local.listeners.push(CustomListener {
-            id: "test".into(),
-            name: "custom".into(),
-            listener_type: "http".into(),
-            port: local.subscription_direct_port,
-            allow_lan: false,
-            rule: None,
-            proxy: None,
-        });
-        assert!(merge_runtime("rules: []", &local).is_err());
-        local.listeners[0].port = 7891;
-        local.listeners[0].name = SUBSCRIPTION_DIRECT_LISTENER.into();
+        local.inbound.port = local.subscription_direct_port;
         assert!(merge_runtime("rules: []", &local).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn validate_listeners_checks_port_conflicts_and_validity() {
-        let listeners = vec![
-            CustomListener {
-                id: "1".to_string(),
-                name: "http".to_string(),
-                listener_type: "http".to_string(),
-                port: 7891,
-                allow_lan: false,
-                rule: None,
-                proxy: None,
-            },
-            CustomListener {
-                id: "2".to_string(),
-                name: "socks".to_string(),
-                listener_type: "socks".to_string(),
-                port: 7891, // 冲突
-                allow_lan: false,
-                rule: None,
-                proxy: None,
-            },
-        ];
-        assert!(validate_listeners(7890, "127.0.0.1:9097", &listeners).is_err());
-
-        let conflict_mixed = vec![CustomListener {
-            id: "1".to_string(),
-            name: "http".to_string(),
-            listener_type: "http".to_string(),
-            port: 7890,
-            allow_lan: false,
-            rule: None,
-            proxy: None,
-        }];
-        assert!(validate_listeners(7890, "127.0.0.1:9097", &conflict_mixed).is_err());
-
-        let invalid_type = vec![CustomListener {
-            id: "1".to_string(),
-            name: "invalid".to_string(),
-            listener_type: "unknown".to_string(),
-            port: 8080,
-            allow_lan: false,
-            rule: None,
-            proxy: None,
-        }];
-        assert!(validate_listeners(7890, "127.0.0.1:9097", &invalid_type).is_err());
-
-        let valid = vec![
-            CustomListener {
-                id: "1".to_string(),
-                name: "http".to_string(),
-                listener_type: "http".to_string(),
-                port: 7891,
-                allow_lan: false,
-                rule: Some("rule".to_string()),
-                proxy: None,
-            },
-            CustomListener {
-                id: "2".to_string(),
-                name: "socks".to_string(),
-                listener_type: "socks".to_string(),
-                port: 7892,
-                allow_lan: true,
-                rule: Some("direct".to_string()),
-                proxy: None,
-            },
-        ];
-        assert!(validate_listeners(7890, "127.0.0.1:9097", &valid).is_ok());
+    fn validate_inbound_checks_port_range_and_controller_conflict() {
+        assert!(validate_inbound(&InboundConfig::default(), "127.0.0.1:9097").is_ok());
+        assert!(
+            validate_inbound(
+                &InboundConfig {
+                    port: 80,
+                    protocol: InboundProtocol::Http,
+                    allow_lan: false,
+                },
+                "127.0.0.1:9097",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_inbound(
+                &InboundConfig {
+                    port: 9097,
+                    protocol: InboundProtocol::Mixed,
+                    allow_lan: true,
+                },
+                "127.0.0.1:9097",
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1582,39 +1467,18 @@ rules:
     }
 
     #[test]
-    fn custom_listeners_emit_explicit_local_or_lan_listen_address() {
-        let mut local = baseline();
-        local.listeners = vec![
-            CustomListener {
-                id: "local".into(),
-                name: "local-http".into(),
-                listener_type: "http".into(),
-                port: 7891,
-                allow_lan: false,
-                rule: None,
-                proxy: None,
-            },
-            CustomListener {
-                id: "lan".into(),
-                name: "lan-socks".into(),
-                listener_type: "socks".into(),
-                port: 7892,
-                allow_lan: true,
-                rule: Some("direct".into()),
-                proxy: None,
-            },
-        ];
-        let merged = merge_runtime("rules:\n  - MATCH,DIRECT\n", &local).expect("应完成合并");
+    fn subscription_listeners_are_stripped_from_runtime() {
+        let profile = "\
+listeners:
+  - name: rogue
+    type: http
+    listen: 0.0.0.0
+    port: 9999
+rules:
+  - MATCH,DIRECT
+";
+        let merged = merge_runtime(profile, &baseline()).expect("应完成合并");
         let value: Value = serde_yaml::from_str(&merged).expect("应是有效 YAML");
-        let listeners = value["listeners"].as_sequence().expect("应存在 listeners");
-        assert_eq!(listeners.len(), 2);
-        assert_eq!(listeners[0]["listen"].as_str(), Some("127.0.0.1"));
-        assert_eq!(listeners[1]["listen"].as_str(), Some("0.0.0.0"));
-        let parsed = parse_baseline(&local.to_yaml()).expect("应成功解析带自定义监听的基线");
-        assert_eq!(parsed.listeners.len(), 2);
-        assert_eq!(parsed.listeners[0].name, "local-http");
-        assert!(!parsed.listeners[0].allow_lan);
-        assert_eq!(parsed.listeners[1].name, "lan-socks");
-        assert!(parsed.listeners[1].allow_lan);
+        assert!(value.get("listeners").is_none());
     }
 }

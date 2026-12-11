@@ -100,8 +100,14 @@ pub(crate) use windows::{
 #[cfg(target_os = "windows")]
 pub(crate) fn set_system_proxy_endpoints(
     http_server: &str,
-    _socks_server: Option<&str>,
+    socks_server: Option<&str>,
 ) -> anyhow::Result<()> {
+    // 仅启用 SOCKS 入站时写入 WinINet `socks=host:port` 语法；其余场景使用 HTTP/Mixed 端点。
+    if http_server.is_empty()
+        && let Some(socks) = socks_server
+    {
+        return windows::set_system_proxy(&format!("socks={socks}"));
+    }
     windows::set_system_proxy(http_server)
 }
 
