@@ -78,7 +78,7 @@ pub(super) fn group_auto_expanded(groups: &[GroupSnapshot], name: &str) -> bool 
 }
 
 /// 代理组数量超过阈值（3 组）时改用侧边标签页展示，避免长列表频繁滚动。
-fn use_side_tabs(group_count: usize) -> bool {
+pub(super) fn use_side_tabs(group_count: usize) -> bool {
     group_count > PROXY_SIDE_TAB_THRESHOLD
 }
 
@@ -99,19 +99,29 @@ pub(super) fn render_proxies(
 ) -> AnyElement {
     // 配置更新与模式切换共用互斥，避免热重载把新模式覆盖回旧值。
     let mode_available = app.mihomo_running() && !app.profile_actions_locked();
+    let side_tabs = app.proxies_uses_side_tabs();
     div()
         .p_6()
+        .when(side_tabs, |page| page.flex_1().min_h_0().flex().flex_col())
         .when_some(app.proxy_error.as_ref(), |page, error| {
-            page.child(super::overview::integration_error_banner(error, palette))
+            page.child(
+                div()
+                    .flex_none()
+                    .child(super::overview::integration_error_banner(error, palette)),
+            )
         })
-        .child(render_mode_card(app, mode_available, palette, cx))
+        .child(
+            div()
+                .flex_none()
+                .child(render_mode_card(app, mode_available, palette, cx)),
+        )
         .child(if app.groups.is_empty() {
             // 内核未运行或尚未拉到分组时展示引导空态。
             empty_groups_hint(app.proxies_loading, palette)
         } else if app.mode == ProxyMode::Direct {
             // 直连模式不经过任何代理节点，分组列表没有操作意义，展示提示。
             direct_mode_hint(palette)
-        } else if use_side_tabs(app.groups.len()) {
+        } else if side_tabs {
             render_side_tab_groups(app, palette, cx)
         } else {
             div()
@@ -392,7 +402,7 @@ fn mode_tab(
         .into_any_element()
 }
 
-/// 超过 3 个代理组时的侧边标签页布局：左侧分组导航栏，右侧当前选中分组的节点网格。
+/// 超过 3 个代理组时的侧边标签页布局：左侧分组导航栏与右侧节点详情各自在窗口高度内独立滚动。
 fn render_side_tab_groups(
     app: &PureClash,
     palette: Palette,
@@ -407,32 +417,48 @@ fn render_side_tab_groups(
 
     div()
         .mt_4()
+        .flex_1()
+        .min_h_0()
         .flex()
         .items_start()
         .gap_4()
         .child(
             div()
+                .id("proxy-group-tabs-scroll")
                 .w(px(210.0))
                 .flex_none()
-                .p_2()
+                .max_h_full()
+                .overflow_y_scroll()
                 .rounded_md()
                 .bg(palette.surface)
                 .border_1()
                 .border_color(palette.border)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .children(app.groups.iter().enumerate().map(|(index, group)| {
-                    proxy_group_tab(index, group, index == active_index, palette, cx)
-                })),
+                .child(div().p_2().flex().flex_col().gap_1().children(
+                    app.groups.iter().enumerate().map(|(index, group)| {
+                        proxy_group_tab(index, group, index == active_index, palette, cx)
+                    }),
+                )),
         )
-        .child(div().flex_1().min_w_0().child(proxy_group_detail_panel(
-            active_index,
-            active_group,
-            app,
-            palette,
-            cx,
-        )))
+        .child(
+            div()
+                .id("proxy-group-detail-scroll")
+                .track_scroll(&app.proxy_detail_scroll)
+                .flex_1()
+                .min_w_0()
+                .max_h_full()
+                .overflow_y_scroll()
+                .rounded_md()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .child(proxy_group_detail_panel(
+                    active_index,
+                    active_group,
+                    app,
+                    palette,
+                    cx,
+                )),
+        )
         .into_any_element()
 }
 
@@ -524,7 +550,7 @@ fn proxy_group_tab(
         .into_any_element()
 }
 
-/// 侧边标签页右侧的分组详情卡片：始终展开展示当前选中分组的全部节点。
+/// 侧边标签页右侧的分组详情内容：始终展开展示当前选中分组的全部节点。
 fn proxy_group_detail_panel(
     group_index: usize,
     group: &GroupSnapshot,
@@ -535,10 +561,6 @@ fn proxy_group_detail_panel(
     let rendered = app.group_rendered_count(group).min(group.nodes.len());
     div()
         .p_4()
-        .rounded_md()
-        .bg(palette.surface)
-        .border_1()
-        .border_color(palette.border)
         .child(
             div()
                 .flex()

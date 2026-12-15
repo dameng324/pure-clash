@@ -19,6 +19,32 @@ pub(super) fn render_page(
     window: &mut Window,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
+    let content_area = if app.page == Page::Proxies && app.proxies_uses_side_tabs() {
+        // 侧边标签页模式下由代理页内部各自控制左右两栏滚动，避免整页下拉导致切换分组后还要上翻。
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(render_proxies(app, palette, cx))
+            .into_any_element()
+    } else {
+        div()
+            .id("page-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(match app.page {
+                Page::Overview => render_overview(app, palette, cx),
+                Page::Proxies => render_proxies(app, palette, cx),
+                Page::Connections => render_connections(app, palette, cx),
+                Page::Profiles => render_profiles(app, palette, cx),
+                Page::Settings => render_settings(app, palette, cx),
+                Page::About => render_about(app, palette, cx),
+            })
+            .into_any_element()
+    };
+
     let page = div()
         .flex_1()
         .min_w_0()
@@ -26,21 +52,7 @@ pub(super) fn render_page(
         .flex()
         .flex_col()
         .bg(palette.background)
-        .child(
-            div()
-                .id("page-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(match app.page {
-                    Page::Overview => render_overview(app, palette, cx),
-                    Page::Proxies => render_proxies(app, palette, cx),
-                    Page::Connections => render_connections(app, palette, cx),
-                    Page::Profiles => render_profiles(app, palette, cx),
-                    Page::Settings => render_settings(app, palette, cx),
-                    Page::About => render_about(app, palette, cx),
-                }),
-        );
+        .child(content_area);
 
     #[cfg(target_os = "linux")]
     let page = match window.window_decorations() {

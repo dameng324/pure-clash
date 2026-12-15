@@ -375,6 +375,8 @@ pub(crate) struct PureClash {
     group_page: std::collections::HashMap<String, usize>,
     /// 代理组超过 3 组时侧边标签栏当前选中的分组名；未记录或已失效时回退首组。
     selected_proxy_group: Option<String>,
+    /// 侧边标签页模式下右侧分组详情区的滚动句柄；切换分组时自动回到顶部。
+    proxy_detail_scroll: gpui::ScrollHandle,
     /// 节点接入信息（协议/服务器/端口），来自 runtime.yaml，按节点名索引。
     node_endpoints: std::collections::HashMap<String, NodeEndpoint>,
     /// 概览页服务器地址是否明文展示；默认打码，眼睛图标切换。
@@ -607,6 +609,7 @@ impl PureClash {
             group_expanded: std::collections::HashMap::new(),
             group_page: std::collections::HashMap::new(),
             selected_proxy_group: None,
+            proxy_detail_scroll: gpui::ScrollHandle::new(),
             node_endpoints: std::collections::HashMap::new(),
             server_visible: false,
             startup_update_checked: false,
@@ -2305,12 +2308,21 @@ impl PureClash {
         }
     }
 
-    /// 切换侧边标签栏中选中的代理组。
+    /// 当前代理页是否启用侧边标签页分栏布局（非空、非直连且代理组超过 3 组）。
+    pub(super) fn proxies_uses_side_tabs(&self) -> bool {
+        !self.groups.is_empty()
+            && self.mode != ProxyMode::Direct
+            && proxies::use_side_tabs(self.groups.len())
+    }
+
+    /// 切换侧边标签栏中选中的代理组，并将右侧节点详情区重置回顶部。
     fn select_proxy_group(&mut self, name: String, cx: &mut Context<Self>) {
         if self.selected_proxy_group.as_deref() == Some(name.as_str()) {
             return;
         }
         self.selected_proxy_group = Some(name);
+        self.proxy_detail_scroll
+            .set_offset(gpui::point(px(0.0), px(0.0)));
         cx.notify();
     }
 
