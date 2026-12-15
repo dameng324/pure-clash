@@ -227,6 +227,18 @@ impl ProxyEnvShell {
     }
 }
 
+/// 计算当前终端代理命令应使用的主机地址：仅本地固定为 `127.0.0.1`，
+/// 局域网模式下使用用户保存的网卡 IP，未配置时回退到 `127.0.0.1`。
+pub(crate) fn effective_proxy_env_host(allow_lan: bool, saved_lan_ip: Option<&str>) -> &str {
+    if !allow_lan {
+        return "127.0.0.1";
+    }
+    saved_lan_ip
+        .map(str::trim)
+        .filter(|ip| !ip.is_empty())
+        .unwrap_or("127.0.0.1")
+}
+
 /// 生成可直接粘贴到对应终端的代理环境变量命令（对齐 Clash Verge Rev 各 Shell 语法）。
 pub(crate) fn format_proxy_env_command(
     shell: ProxyEnvShell,
@@ -234,8 +246,13 @@ pub(crate) fn format_proxy_env_command(
     port: u16,
     protocol: InboundProtocol,
 ) -> String {
-    let http_proxy = format!("http://{host}:{port}");
-    let socks5_proxy = format!("socks5://{host}:{port}");
+    let authority_host = if host.contains(':') && !host.starts_with('[') {
+        std::borrow::Cow::Owned(format!("[{host}]"))
+    } else {
+        std::borrow::Cow::Borrowed(host)
+    };
+    let http_proxy = format!("http://{authority_host}:{port}");
+    let socks5_proxy = format!("socks5://{authority_host}:{port}");
 
     match protocol {
         InboundProtocol::Mixed => match shell {
@@ -292,6 +309,128 @@ pub(crate) fn format_proxy_env_command(
     }
 }
 
+/// 活动连接页表格列标识。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectionColumn {
+    Process,
+    Target,
+    Chain,
+    Rule,
+    DownloadSpeed,
+    UploadSpeed,
+    Download,
+    Upload,
+}
+
+impl ConnectionColumn {
+    /// 表格及列显示菜单中的固定展示顺序。
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Process,
+        Self::Target,
+        Self::Chain,
+        Self::Rule,
+        Self::DownloadSpeed,
+        Self::UploadSpeed,
+        Self::Download,
+        Self::Upload,
+    ];
+}
+
+/// 活动连接页各列的可见性配置；默认全部显示并持久化到 `config/app.json`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ConnectionColumns {
+    pub(crate) process: bool,
+    pub(crate) target: bool,
+    pub(crate) chain: bool,
+    pub(crate) rule: bool,
+    pub(crate) download_speed: bool,
+    pub(crate) upload_speed: bool,
+    pub(crate) download: bool,
+    pub(crate) upload: bool,
+}
+
+impl Default for ConnectionColumns {
+    fn default() -> Self {
+        Self {
+            process: true,
+            target: true,
+            chain: true,
+            rule: true,
+            download_speed: true,
+            upload_speed: true,
+            download: true,
+            upload: true,
+        }
+    }
+}
+
+impl ConnectionColumns {
+    /// 概览页“最近连接”紧凑预览沿用原有的 6 列布局（不含实时速率列）。
+    pub(crate) const fn overview_compact() -> Self {
+        Self {
+            process: true,
+            target: true,
+            chain: true,
+            rule: true,
+            download_speed: false,
+            upload_speed: false,
+            download: true,
+            upload: true,
+        }
+    }
+
+    pub(crate) const fn is_visible(self, column: ConnectionColumn) -> bool {
+        match column {
+            ConnectionColumn::Process => self.process,
+            ConnectionColumn::Target => self.target,
+            ConnectionColumn::Chain => self.chain,
+            ConnectionColumn::Rule => self.rule,
+            ConnectionColumn::DownloadSpeed => self.download_speed,
+            ConnectionColumn::UploadSpeed => self.upload_speed,
+            ConnectionColumn::Download => self.download,
+            ConnectionColumn::Upload => self.upload,
+        }
+    }
+
+    pub(crate) fn visible_count(self) -> usize {
+        ConnectionColumn::ALL
+            .into_iter()
+            .filter(|&col| self.is_visible(col))
+            .count()
+    }
+
+    pub(crate) fn is_all_visible(self) -> bool {
+        self.visible_count() == ConnectionColumn::ALL.len()
+    }
+
+    /// 切换指定列显示状态；至少保留一列可见，避免整表空白。
+    pub(crate) fn toggle(&mut self, column: ConnectionColumn) -> bool {
+        if self.is_visible(column) && self.visible_count() <= 1 {
+            return false;
+        }
+        let slot = match column {
+            ConnectionColumn::Process => &mut self.process,
+            ConnectionColumn::Target => &mut self.target,
+            ConnectionColumn::Chain => &mut self.chain,
+            ConnectionColumn::Rule => &mut self.rule,
+            ConnectionColumn::DownloadSpeed => &mut self.download_speed,
+            ConnectionColumn::UploadSpeed => &mut self.upload_speed,
+            ConnectionColumn::Download => &mut self.download,
+            ConnectionColumn::Upload => &mut self.upload,
+        };
+        *slot = !*slot;
+        true
+    }
+
+    /// 防止外部手工改坏配置把所有列都隐藏，至少兜底保留目标列。
+    pub(crate) fn ensure_any_visible(&mut self) {
+        if self.visible_count() == 0 {
+            self.target = true;
+        }
+    }
+}
+
 /// 订阅/导入配置的元数据；YAML 内容按 id 存放在 config/profiles/ 目录。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ProfileMeta {
@@ -343,6 +482,12 @@ pub(crate) struct AppConfig {
     /// 复制终端代理命令默认选中的 Shell 类型。
     #[serde(default)]
     pub(crate) proxy_env_shell: ProxyEnvShell,
+    /// 局域网模式下复制终端代理命令时用户选择的网卡 IP；`None` 表示使用 `127.0.0.1`。
+    #[serde(default)]
+    pub(crate) proxy_env_lan_ip: Option<String>,
+    /// 活动连接页表格各列的显示状态；默认全部显示。
+    #[serde(default)]
+    pub(crate) connection_columns: ConnectionColumns,
     /// 订阅与导入的配置列表，按用户拖动后的展示顺序保存；新配置追加到末尾。
     pub(crate) profiles: Vec<ProfileMeta>,
     /// 当前激活的配置 id；None 表示使用内置默认配置。
@@ -364,6 +509,8 @@ impl Default for AppConfig {
             system_proxy: false,
             inbound: InboundConfig::default(),
             proxy_env_shell: ProxyEnvShell::default(),
+            proxy_env_lan_ip: None,
+            connection_columns: ConnectionColumns::default(),
             profiles: Vec::new(),
             active_profile: None,
             selected_nodes: Default::default(),
@@ -468,6 +615,10 @@ fn load_or_create_with_paths(paths: AppPaths) -> Result<LoadedConfig> {
     }
     if config.bundled_mihomo_version.as_deref() != Some(&bundled_version) {
         config.bundled_mihomo_version = Some(bundled_version);
+        config_changed = true;
+    }
+    if config.connection_columns.visible_count() == 0 {
+        config.connection_columns.ensure_any_visible();
         config_changed = true;
     }
     if config_changed {
@@ -801,5 +952,98 @@ mod tests {
             ),
             r#"$env:HTTP_PROXY="socks5://127.0.0.1:7892"; $env:HTTPS_PROXY="socks5://127.0.0.1:7892"; $env:ALL_PROXY="socks5://127.0.0.1:7892""#
         );
+        assert_eq!(
+            format_proxy_env_command(
+                ProxyEnvShell::Bash,
+                "192.168.1.20",
+                7890,
+                InboundProtocol::Mixed
+            ),
+            "export https_proxy=http://192.168.1.20:7890 http_proxy=http://192.168.1.20:7890 all_proxy=socks5://192.168.1.20:7890"
+        );
+        assert_eq!(
+            format_proxy_env_command(ProxyEnvShell::Bash, "fd00::1", 7890, InboundProtocol::Http),
+            "export https_proxy=http://[fd00::1]:7890 http_proxy=http://[fd00::1]:7890"
+        );
+    }
+
+    #[test]
+    fn effective_proxy_env_host_and_lan_ip_persistence() {
+        assert_eq!(
+            effective_proxy_env_host(false, Some("192.168.1.20")),
+            "127.0.0.1"
+        );
+        assert_eq!(effective_proxy_env_host(true, None), "127.0.0.1");
+        assert_eq!(effective_proxy_env_host(true, Some("")), "127.0.0.1");
+        assert_eq!(effective_proxy_env_host(true, Some("  ")), "127.0.0.1");
+        assert_eq!(
+            effective_proxy_env_host(true, Some(" 192.168.1.20 ")),
+            "192.168.1.20"
+        );
+
+        let dir = test_dir("lan-ip-persist");
+        let loaded = load_or_create_in(&dir).expect("应能初始化配置");
+        assert_eq!(loaded.config.proxy_env_lan_ip, None);
+
+        let mut updated = loaded.config;
+        updated.proxy_env_lan_ip = Some("192.168.1.20".to_owned());
+        updated
+            .save(&loaded.paths.config_file)
+            .expect("应能保存局域网代理 IP");
+
+        let reloaded = load_or_create_in(&dir).expect("应能重新读取配置");
+        assert_eq!(
+            reloaded.config.proxy_env_lan_ip.as_deref(),
+            Some("192.168.1.20")
+        );
+        fs::remove_dir_all(dir).expect("应清理测试目录");
+    }
+
+    #[test]
+    fn connection_columns_keep_at_least_one_visible_and_persist() {
+        let mut columns = ConnectionColumns::default();
+        assert!(columns.is_all_visible());
+        assert_eq!(columns.visible_count(), ConnectionColumn::ALL.len());
+
+        // 依次隐藏除 Target 之外的所有列，最后尝试隐藏 Target 应被拒绝。
+        for col in [
+            ConnectionColumn::Process,
+            ConnectionColumn::Chain,
+            ConnectionColumn::Rule,
+            ConnectionColumn::DownloadSpeed,
+            ConnectionColumn::UploadSpeed,
+            ConnectionColumn::Download,
+            ConnectionColumn::Upload,
+        ] {
+            assert!(columns.toggle(col));
+        }
+        assert_eq!(columns.visible_count(), 1);
+        assert!(!columns.toggle(ConnectionColumn::Target));
+        assert!(columns.target);
+
+        let dir = test_dir("connection-columns");
+        let loaded = load_or_create_in(&dir).expect("应能初始化配置");
+        assert!(loaded.config.connection_columns.is_all_visible());
+
+        // 模拟外部将所有列都改成 false 时，加载阶段自动兜底恢复目标列。
+        let mut broken = loaded.config;
+        broken.connection_columns = ConnectionColumns {
+            process: false,
+            target: false,
+            chain: false,
+            rule: false,
+            download_speed: false,
+            upload_speed: false,
+            download: false,
+            upload: false,
+        };
+        broken
+            .save(&loaded.paths.config_file)
+            .expect("应能写入测试配置");
+
+        let reloaded = load_or_create_in(&dir).expect("应能重新加载配置");
+        assert!(reloaded.config.connection_columns.target);
+        assert_eq!(reloaded.config.connection_columns.visible_count(), 1);
+        fs::remove_dir_all(dir).expect("应清理测试目录");
     }
 }

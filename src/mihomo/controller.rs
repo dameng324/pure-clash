@@ -430,6 +430,12 @@ pub(crate) struct ConnectionItem {
     pub(crate) rule_payload: String,
     #[serde(default)]
     pub(crate) metadata: ConnectionMetadata,
+    /// 相邻连接快照差分估算的实时下载速度（字节/秒）；不参与控制器 JSON 反序列化。
+    #[serde(skip)]
+    pub(crate) download_speed: u64,
+    /// 相邻连接快照差分估算的实时上传速度（字节/秒）；不参与控制器 JSON 反序列化。
+    #[serde(skip)]
+    pub(crate) upload_speed: u64,
 }
 
 impl ConnectionItem {
@@ -1174,6 +1180,8 @@ mod tests {
             rule: "Match".into(),
             rule_payload: String::new(),
             metadata,
+            download_speed: 0,
+            upload_speed: 0,
         };
         assert_eq!(connection.target(), "1.2.3.4:80");
         assert_eq!(connection.chain(), "美国 01");

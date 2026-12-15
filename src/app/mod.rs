@@ -11,7 +11,7 @@ use crate::{
     },
     config::{
         AppConfig, InboundConfig, InboundProtocol, Language, LoadedConfig, ProfileMeta,
-        ProxyEnvShell, TunStack, format_proxy_env_command,
+        ProxyEnvShell, TunStack, effective_proxy_env_host, format_proxy_env_command,
     },
     kernel::is_available,
     mihomo::{
@@ -31,8 +31,9 @@ use crate::{
         geodata::{GeodataInfo, UpdateOutcome},
     },
     platform::{
-        AppPaths, AutoStartStatus, SystemProxySnapshot, autostart_status, capture_system_proxy,
-        restore_system_proxy, set_autostart, set_system_proxy_endpoints,
+        AppPaths, AutoStartStatus, NetworkInterfaceIp, SystemProxySnapshot, autostart_status,
+        capture_system_proxy, list_lan_ipv4_interfaces, restore_system_proxy, set_autostart,
+        set_system_proxy_endpoints,
     },
     profile,
     startup::StartupMode,
@@ -297,13 +298,16 @@ pub(crate) struct PureClash {
     connections_failing: bool,
     /// controller 轮询到的活跃连接（按建立时间序）；内核停止时清空。
     connections: Vec<ConnectionItem>,
+    /// 上一次连接快照中各连接 ID 对应的累计 `(download, upload)` 字节数，用于计算单连接实时速率。
+    prev_connection_bytes: std::collections::HashMap<String, (u64, u64)>,
     /// 连接页搜索框实体及其变更订阅。
     connections_search: Entity<TextInput>,
     _connections_search_observer: gpui::Subscription,
-    /// 连接页协议过滤、当前排序列与方向。
+    /// 连接页协议过滤、当前排序列、方向与列显示下拉开关。
     connections_network_filter: connections::ConnectionNetworkFilter,
     connections_sort_key: connections::ConnectionSortKey,
     connections_sort_dir: connections::SortDirection,
+    connections_columns_dropdown_open: bool,
     /// 是否暂停连接表刷新；开启时界面展示 `connections_paused_snapshot`。
     connections_paused: bool,
     connections_paused_snapshot: Vec<ConnectionItem>,
@@ -383,8 +387,10 @@ pub(crate) struct PureClash {
     update_download: crate::app::about::UpdateDownloadState,
     /// 下载任务代次，用于过滤过期下载回调。
     update_download_generation: u64,
-    /// 设置页入站监听端口输入框与复制代理命令的反馈状态。
+    /// 设置页入站监听端口输入框、局域网网卡 IP 下拉状态与复制代理命令的反馈状态。
     inbound_port_input: Entity<TextInput>,
+    lan_interfaces: Vec<NetworkInterfaceIp>,
+    proxy_env_lan_ip_dropdown_open: bool,
     proxy_env_copied: bool,
     proxy_env_copy_generation: u64,
     /// 设置页中的运行配置（`runtime.yaml`）展开态、内容与搜索框。
@@ -553,11 +559,13 @@ impl PureClash {
             runtime_state_failing: false,
             connections_failing: false,
             connections: Vec::new(),
+            prev_connection_bytes: std::collections::HashMap::new(),
             connections_search,
             _connections_search_observer,
             connections_network_filter: connections::ConnectionNetworkFilter::default(),
             connections_sort_key: connections::ConnectionSortKey::default(),
             connections_sort_dir: connections::SortDirection::default(),
+            connections_columns_dropdown_open: false,
             connections_paused: false,
             connections_paused_snapshot: Vec::new(),
             traffic_down_speed: 0,
@@ -601,6 +609,8 @@ impl PureClash {
             update_download: crate::app::about::UpdateDownloadState::Idle,
             update_download_generation: 0,
             inbound_port_input,
+            lan_interfaces: Vec::new(),
+            proxy_env_lan_ip_dropdown_open: false,
             proxy_env_copied: false,
             proxy_env_copy_generation: 0,
             runtime_config_expanded: true,
@@ -689,9 +699,15 @@ impl PureClash {
     }
 
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != Page::Connections {
+            self.connections_columns_dropdown_open = false;
+        }
         if page == Page::Settings {
             self.refresh_autostart_status();
             self.reload_runtime_config_preview(cx);
+            self.refresh_lan_interfaces();
+        } else {
+            self.proxy_env_lan_ip_dropdown_open = false;
         }
         self.page = page;
         cx.notify();
@@ -1836,12 +1852,28 @@ impl PureClash {
     }
 
     /// 应用连接快照并差分出实时网速；内核重启后累计值变小，差分自然归零。
-    fn apply_connections(&mut self, snapshot: ConnectionsSnapshot) {
+    fn apply_connections(&mut self, mut snapshot: ConnectionsSnapshot) {
         self.traffic_down_speed = snapshot.download_total.saturating_sub(self.download_total);
         self.traffic_up_speed = snapshot.upload_total.saturating_sub(self.upload_total);
         self.push_traffic_sample(self.traffic_down_speed, self.traffic_up_speed);
         self.download_total = snapshot.download_total;
         self.upload_total = snapshot.upload_total;
+
+        // 按连接 ID 对相邻快照的累计字节做差分，得出单条连接的实时速率；
+        // 首次观测到的连接速率置 0，避免首帧或重连瞬间产生虚假速率尖峰，并自然淘汰已关闭连接。
+        let mut next_prev_bytes =
+            std::collections::HashMap::with_capacity(snapshot.connections.len());
+        for connection in &mut snapshot.connections {
+            if let Some(&(prev_down, prev_up)) = self.prev_connection_bytes.get(&connection.id) {
+                connection.download_speed = connection.download.saturating_sub(prev_down);
+                connection.upload_speed = connection.upload.saturating_sub(prev_up);
+            }
+            next_prev_bytes.insert(
+                connection.id.clone(),
+                (connection.download, connection.upload),
+            );
+        }
+        self.prev_connection_bytes = next_prev_bytes;
         self.connections = snapshot.connections;
     }
 
@@ -1859,6 +1891,7 @@ impl PureClash {
         self.traffic_up_speed = 0;
         self.push_traffic_sample(0, 0);
         self.connections.clear();
+        self.prev_connection_bytes.clear();
     }
 
     /// 切换连接表列排序。
@@ -1908,6 +1941,56 @@ impl PureClash {
         self.connections_network_filter = connections::ConnectionNetworkFilter::All;
         self.connections_search
             .update(cx, |input, cx| input.set_content(String::new(), cx));
+        cx.notify();
+    }
+
+    fn open_connections_columns_dropdown(&mut self, cx: &mut Context<Self>) {
+        self.connections_columns_dropdown_open = true;
+        cx.notify();
+    }
+
+    fn close_connections_columns_dropdown(&mut self, cx: &mut Context<Self>) {
+        if self.connections_columns_dropdown_open {
+            self.connections_columns_dropdown_open = false;
+            cx.notify();
+        }
+    }
+
+    fn toggle_connection_column(
+        &mut self,
+        column: crate::config::ConnectionColumn,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.config.connection_columns;
+        if !self.config.connection_columns.toggle(column) {
+            return;
+        }
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.connection_columns = previous;
+            log_warn!("app", "保存连接页列显示配置失败：{error:#}");
+            return;
+        }
+        if !self.config.connection_columns.is_visible(column)
+            && self.connections_sort_key == connections::sort_key_for_column(column)
+        {
+            self.connections_sort_key = connections::ConnectionSortKey::Default;
+            self.connections_sort_dir = connections::SortDirection::Desc;
+        }
+        cx.notify();
+    }
+
+    fn reset_connection_columns(&mut self, cx: &mut Context<Self>) {
+        let defaults = crate::config::ConnectionColumns::default();
+        if self.config.connection_columns == defaults {
+            return;
+        }
+        let previous = self.config.connection_columns;
+        self.config.connection_columns = defaults;
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.connection_columns = previous;
+            log_warn!("app", "重置连接页列显示配置失败：{error:#}");
+            return;
+        }
         cx.notify();
     }
 
@@ -2274,6 +2357,7 @@ impl PureClash {
         self.proxy_group_order = None;
         self.proxies_loading = false;
         self.connections.clear();
+        self.prev_connection_bytes.clear();
         self.connections_paused = false;
         self.connections_paused_snapshot.clear();
         self.traffic_down_speed = 0;
@@ -2823,15 +2907,25 @@ impl PureClash {
             return;
         }
         desired.allow_lan = allow_lan;
-        if let Err(error) = self.save_inbound_and_reload(desired, cx) {
-            self.integration_error = Some(
-                t!(
-                    "settings.inbound_error",
-                    error = concise_error(&format!("{error:#}"), 140)
-                )
-                .into_owned(),
-            );
-            cx.notify();
+        match self.save_inbound_and_reload(desired, cx) {
+            Ok(()) => {
+                if allow_lan {
+                    self.refresh_lan_interfaces();
+                } else {
+                    self.proxy_env_lan_ip_dropdown_open = false;
+                }
+                cx.notify();
+            }
+            Err(error) => {
+                self.integration_error = Some(
+                    t!(
+                        "settings.inbound_error",
+                        error = concise_error(&format!("{error:#}"), 140)
+                    )
+                    .into_owned(),
+                );
+                cx.notify();
+            }
         }
     }
 
@@ -2892,14 +2986,64 @@ impl PureClash {
         cx.notify();
     }
 
+    pub(super) fn refresh_lan_interfaces(&mut self) {
+        self.lan_interfaces = list_lan_ipv4_interfaces();
+    }
+
+    pub(super) fn effective_proxy_env_host(&self) -> &str {
+        let inbound = self
+            .baseline
+            .as_ref()
+            .map_or(&self.config.inbound, |b| &b.inbound);
+        effective_proxy_env_host(inbound.allow_lan, self.config.proxy_env_lan_ip.as_deref())
+    }
+
+    pub(super) fn open_proxy_env_lan_ip_dropdown(&mut self, cx: &mut Context<Self>) {
+        self.refresh_lan_interfaces();
+        self.proxy_env_lan_ip_dropdown_open = true;
+        cx.notify();
+    }
+
+    pub(super) fn close_proxy_env_lan_ip_dropdown(&mut self, cx: &mut Context<Self>) {
+        if self.proxy_env_lan_ip_dropdown_open {
+            self.proxy_env_lan_ip_dropdown_open = false;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_proxy_env_lan_ip(&mut self, ip: Option<String>, cx: &mut Context<Self>) {
+        let normalized = ip.and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed == "127.0.0.1" {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+        self.proxy_env_lan_ip_dropdown_open = false;
+        if self.config.proxy_env_lan_ip == normalized {
+            cx.notify();
+            return;
+        }
+        let previous = self.config.proxy_env_lan_ip.clone();
+        self.config.proxy_env_lan_ip = normalized;
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.proxy_env_lan_ip = previous;
+            log_warn!("app", "保存局域网终端代理 IP 偏好失败：{error:#}");
+        }
+        cx.notify();
+    }
+
     pub(super) fn copy_proxy_env_command(&mut self, cx: &mut Context<Self>) {
         let inbound = self
             .baseline
             .as_ref()
             .map_or(&self.config.inbound, |b| &b.inbound);
+        let host =
+            effective_proxy_env_host(inbound.allow_lan, self.config.proxy_env_lan_ip.as_deref());
         let cmd = format_proxy_env_command(
             self.config.proxy_env_shell,
-            "127.0.0.1",
+            host,
             inbound.port,
             inbound.protocol,
         );
@@ -2954,9 +3098,15 @@ impl PureClash {
     /// 供应用外壳/托盘悬浮窗切换主窗口目标页面。
     #[cfg(target_os = "windows")]
     fn navigate_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != Page::Connections {
+            self.connections_columns_dropdown_open = false;
+        }
         if page == Page::Settings {
             self.refresh_autostart_status();
             self.reload_runtime_config_preview(cx);
+            self.refresh_lan_interfaces();
+        } else {
+            self.proxy_env_lan_ip_dropdown_open = false;
         }
         if self.page != page {
             self.page = page;
@@ -4470,6 +4620,22 @@ mod tests {
         assert_eq!(t!("page.overview", locale = "en-US"), "Overview");
         assert_eq!(t!("settings.inbound", locale = "zh-CN"), "入站监听");
         assert_eq!(t!("settings.inbound", locale = "en-US"), "Inbound Listener");
+        assert_eq!(
+            t!("settings.proxy_env_lan_ip", locale = "zh-CN"),
+            "局域网代理地址"
+        );
+        assert_eq!(
+            t!("settings.proxy_env_lan_ip", locale = "en-US"),
+            "LAN proxy IP"
+        );
+        assert_eq!(
+            t!("settings.proxy_env_ip_loopback", locale = "zh-CN"),
+            "本机回环"
+        );
+        assert_eq!(
+            t!("settings.proxy_env_ip_loopback", locale = "en-US"),
+            "Loopback"
+        );
         assert_eq!(
             t!(
                 "overview.copy_proxy_cmd",

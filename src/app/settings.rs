@@ -1,11 +1,15 @@
 //! 设置页：内核与系统代理、界面语言、主题与运行目录信息。
 
-use gpui::{Animation, AnimationExt, AnyElement, Context, SharedString, Styled, div, px};
+use gpui::{
+    Anchor, Animation, AnimationExt, AnyElement, Context, Edges, MouseButton, SharedString, Styled,
+    anchored, deferred, div, point, px,
+};
 
 use super::overview::integration_error_banner;
 use super::*;
 use crate::assets::{
-    ICON_FOLDER, ICON_GIT_BRANCH, ICON_REFRESH_CW, ICON_SETTINGS, ICON_SHIELD_CHECK,
+    ICON_CHEVRON_DOWN, ICON_FOLDER, ICON_GIT_BRANCH, ICON_REFRESH_CW, ICON_SETTINGS,
+    ICON_SHIELD_CHECK,
 };
 use crate::config::{
     InboundConfig, InboundProtocol, Language, ProxyEnvShell, TunStack, format_proxy_env_command,
@@ -689,8 +693,9 @@ fn render_inbound_section(
         inbound.protocol.label()
     );
     let selected_shell = app.config.proxy_env_shell;
+    let proxy_host = app.effective_proxy_env_host();
     let proxy_command =
-        format_proxy_env_command(selected_shell, "127.0.0.1", inbound.port, inbound.protocol);
+        format_proxy_env_command(selected_shell, proxy_host, inbound.port, inbound.protocol);
 
     div()
         .mt_4()
@@ -938,6 +943,9 @@ fn render_inbound_section(
                                 })),
                         ),
                 )
+                .when(inbound.allow_lan, |section| {
+                    section.child(render_proxy_env_lan_ip_row(app, palette, cx))
+                })
                 .child(
                     div()
                         .mt_1()
@@ -1124,6 +1132,235 @@ fn proxy_shell_chip(
         .child(shell.label())
         .on_click(cx.listener(move |this, _, _, cx| {
             this.set_proxy_env_shell(shell, cx);
+        }))
+        .into_any_element()
+}
+
+/// 局域网模式下的代理 IP 选择行：提供延迟绘制的悬浮下拉列表，列出当前活跃网卡 IP 及回环地址。
+fn render_proxy_env_lan_ip_row(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let open = app.proxy_env_lan_ip_dropdown_open;
+    let current_host = app.effective_proxy_env_host();
+    let matched_iface = app
+        .lan_interfaces
+        .iter()
+        .find(|iface| iface.ip == current_host);
+    let current_tag: SharedString = if current_host == "127.0.0.1" {
+        tr("settings.proxy_env_ip_loopback")
+    } else if let Some(iface) = matched_iface {
+        SharedString::from(iface.name.clone())
+    } else {
+        tr("settings.proxy_env_ip_unavailable")
+    };
+
+    let mut menu_panel = div()
+        .id("settings-proxy-env-lan-ip-menu")
+        .occlude()
+        .w(px(290.0))
+        .max_h(px(240.0))
+        .overflow_y_scroll()
+        .p_1()
+        .rounded_md()
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
+        .shadow_md()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.close_proxy_env_lan_ip_dropdown(cx);
+        }))
+        .child(proxy_env_lan_ip_option(
+            "proxy-env-lan-ip-loopback",
+            "127.0.0.1".to_owned(),
+            tr("settings.proxy_env_ip_loopback"),
+            current_host == "127.0.0.1",
+            None,
+            palette,
+            cx,
+        ));
+
+    if current_host != "127.0.0.1" && matched_iface.is_none() {
+        menu_panel = menu_panel.child(proxy_env_lan_ip_option(
+            "proxy-env-lan-ip-saved-missing",
+            current_host.to_owned(),
+            tr("settings.proxy_env_ip_unavailable"),
+            true,
+            Some(current_host.to_owned()),
+            palette,
+            cx,
+        ));
+    }
+
+    for (idx, iface) in app.lan_interfaces.iter().enumerate() {
+        menu_panel = menu_panel.child(proxy_env_lan_ip_option(
+            ("proxy-env-lan-ip-option", idx),
+            iface.ip.clone(),
+            SharedString::from(iface.name.clone()),
+            current_host == iface.ip,
+            Some(iface.ip.clone()),
+            palette,
+            cx,
+        ));
+    }
+
+    if app.lan_interfaces.is_empty() {
+        menu_panel = menu_panel.child(
+            div()
+                .px_2p5()
+                .py_1p5()
+                .text_xs()
+                .text_color(palette.muted)
+                .child(tr("settings.proxy_env_ip_no_lan")),
+        );
+    }
+
+    div()
+        .mt_1()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(palette.text)
+                        .child(tr("settings.proxy_env_lan_ip")),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(tr("settings.proxy_env_lan_ip_detail")),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id("settings-proxy-env-lan-ip-trigger")
+                        .h(px(30.0))
+                        .w(px(260.0))
+                        .px_2p5()
+                        .rounded_sm()
+                        .bg(palette.surface_alt)
+                        .border_1()
+                        .border_color(if open { palette.accent } else { palette.border })
+                        .hover(|style| style.bg(palette.accent_soft))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        // 展开时交给菜单面板的 on_mouse_down_out 关闭，避免同一点击先关后开。
+                        .when(!open, |btn| {
+                            btn.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.open_proxy_env_lan_ip_dropdown(cx);
+                                }),
+                            )
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(palette.text)
+                                        .child(SharedString::from(current_host.to_owned())),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(palette.muted)
+                                        .truncate()
+                                        .child(current_tag),
+                                ),
+                        )
+                        .child(icon(ICON_CHEVRON_DOWN, palette.muted, 13.0)),
+                )
+                .when(open, |container| {
+                    container.child(
+                        div().absolute().top_full().right_0().child(
+                            deferred(
+                                anchored()
+                                    .anchor(Anchor::TopRight)
+                                    .offset(point(px(0.0), px(4.0)))
+                                    .snap_to_window_with_margin(Edges::all(px(8.0)))
+                                    .child(menu_panel),
+                            )
+                            .with_priority(1),
+                        ),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn proxy_env_lan_ip_option(
+    id: impl Into<gpui::ElementId>,
+    ip_label: String,
+    subtitle: SharedString,
+    active: bool,
+    target_ip: Option<String>,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    div()
+        .id(id)
+        .px_2p5()
+        .py_1p5()
+        .rounded_sm()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .bg(if active {
+            palette.accent_soft
+        } else {
+            palette.surface
+        })
+        .hover(|style| style.bg(palette.accent_soft))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .font_medium()
+                .text_color(if active { palette.accent } else { palette.text })
+                .child(SharedString::from(ip_label)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .text_xs()
+                .text_color(palette.muted)
+                .truncate()
+                .child(subtitle),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.set_proxy_env_lan_ip(target_ip.clone(), cx);
         }))
         .into_any_element()
 }

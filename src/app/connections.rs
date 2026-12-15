@@ -2,12 +2,18 @@
 
 use std::cmp::Ordering;
 
-use gpui::{AnyElement, Context, SharedString, Styled, Window, div, px};
+use gpui::{
+    Anchor, AnyElement, Context, Edges, MouseButton, SharedString, Styled, Window, anchored,
+    deferred, div, point, px,
+};
 use rust_i18n::t;
 
 use super::overview::integration_error_banner;
 use super::*;
-use crate::assets::{ICON_MESSAGE, ICON_SEARCH, ICON_WINDOW_CLOSE};
+use crate::assets::{
+    ICON_CHEVRON_DOWN, ICON_EYE, ICON_MESSAGE, ICON_SEARCH, ICON_SQUARE_CHECK, ICON_WINDOW_CLOSE,
+};
+use crate::config::{ConnectionColumn, ConnectionColumns};
 use crate::mihomo::controller::ConnectionItem;
 use crate::theme::{FontWeightExt, Palette};
 
@@ -21,8 +27,23 @@ pub(super) enum ConnectionSortKey {
     Target,
     Chain,
     Rule,
+    DownloadSpeed,
+    UploadSpeed,
     Download,
     Upload,
+}
+
+pub(super) const fn sort_key_for_column(column: ConnectionColumn) -> ConnectionSortKey {
+    match column {
+        ConnectionColumn::Process => ConnectionSortKey::Process,
+        ConnectionColumn::Target => ConnectionSortKey::Target,
+        ConnectionColumn::Chain => ConnectionSortKey::Chain,
+        ConnectionColumn::Rule => ConnectionSortKey::Rule,
+        ConnectionColumn::DownloadSpeed => ConnectionSortKey::DownloadSpeed,
+        ConnectionColumn::UploadSpeed => ConnectionSortKey::UploadSpeed,
+        ConnectionColumn::Download => ConnectionSortKey::Download,
+        ConnectionColumn::Upload => ConnectionSortKey::Upload,
+    }
 }
 
 /// 排序方向。
@@ -52,7 +73,10 @@ pub(super) fn toggle_sort(
         return (ConnectionSortKey::Default, SortDirection::Desc);
     }
     let default_dir = match clicked {
-        ConnectionSortKey::Download | ConnectionSortKey::Upload => SortDirection::Desc,
+        ConnectionSortKey::DownloadSpeed
+        | ConnectionSortKey::UploadSpeed
+        | ConnectionSortKey::Download
+        | ConnectionSortKey::Upload => SortDirection::Desc,
         ConnectionSortKey::Default
         | ConnectionSortKey::Process
         | ConnectionSortKey::Target
@@ -125,6 +149,22 @@ pub(super) fn filter_and_sort_connections<'a>(
             indexed.sort_by(|(idx_a, a), (idx_b, b)| {
                 let cmp = apply_dir(cmp_ascii_fold(&a.rule_label(), &b.rule_label()), sort_dir);
                 cmp.then_with(|| idx_b.cmp(idx_a))
+            });
+        }
+        ConnectionSortKey::DownloadSpeed => {
+            indexed.sort_by(|(idx_a, a), (idx_b, b)| {
+                let cmp = apply_dir(a.download_speed.cmp(&b.download_speed), sort_dir);
+                cmp.then_with(|| apply_dir(a.upload_speed.cmp(&b.upload_speed), sort_dir))
+                    .then_with(|| apply_dir(a.download.cmp(&b.download), sort_dir))
+                    .then_with(|| idx_b.cmp(idx_a))
+            });
+        }
+        ConnectionSortKey::UploadSpeed => {
+            indexed.sort_by(|(idx_a, a), (idx_b, b)| {
+                let cmp = apply_dir(a.upload_speed.cmp(&b.upload_speed), sort_dir);
+                cmp.then_with(|| apply_dir(a.download_speed.cmp(&b.download_speed), sort_dir))
+                    .then_with(|| apply_dir(a.upload.cmp(&b.upload), sort_dir))
+                    .then_with(|| idx_b.cmp(idx_a))
             });
         }
         ConnectionSortKey::Download => {
@@ -255,6 +295,7 @@ pub(super) fn render_connections(
     let has_filter =
         !query.is_empty() || app.connections_network_filter != ConnectionNetworkFilter::All;
 
+    let columns = app.config.connection_columns;
     div()
         .p_6()
         .when_some(app.integration_error.as_ref(), |page, error| {
@@ -314,7 +355,7 @@ pub(super) fn render_connections(
                     let mut rows: Vec<AnyElement> = filtered
                         .iter()
                         .take(CONNECTIONS_RENDER_LIMIT)
-                        .map(|connection| connection_row(connection, palette, cx))
+                        .map(|connection| connection_row(connection, columns, palette, cx))
                         .collect();
                     let remaining = filtered.len() - rows.len();
                     if remaining > 0 {
@@ -551,6 +592,194 @@ fn connections_toolbar(
                     )
                 }),
         )
+        .child(connections_columns_dropdown(app, palette, cx))
+        .into_any_element()
+}
+
+fn column_label(column: ConnectionColumn) -> SharedString {
+    match column {
+        ConnectionColumn::Process => tr("connections.process"),
+        ConnectionColumn::Target => tr("connections.target"),
+        ConnectionColumn::Chain => tr("connections.chain"),
+        ConnectionColumn::Rule => tr("connections.rule"),
+        ConnectionColumn::DownloadSpeed => tr("connections.download_speed"),
+        ConnectionColumn::UploadSpeed => tr("connections.upload_speed"),
+        ConnectionColumn::Download => tr("connections.download"),
+        ConnectionColumn::Upload => tr("connections.upload"),
+    }
+}
+
+fn connections_columns_dropdown(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let open = app.connections_columns_dropdown_open;
+    let columns = app.config.connection_columns;
+    let visible_count = columns.visible_count();
+    let total_count = ConnectionColumn::ALL.len();
+    let button_label = if columns.is_all_visible() {
+        tr("connections.columns")
+    } else {
+        SharedString::from(
+            t!(
+                "connections.columns_count",
+                visible = visible_count.to_string(),
+                total = total_count.to_string()
+            )
+            .into_owned(),
+        )
+    };
+
+    let mut menu_panel = div()
+        .id("connections-columns-menu")
+        .occlude()
+        .w(px(196.0))
+        .p_1()
+        .rounded_md()
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
+        .shadow_md()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.close_connections_columns_dropdown(cx);
+        }))
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_xs()
+                .child(
+                    div()
+                        .text_color(palette.muted)
+                        .font_medium()
+                        .child(tr("connections.columns_menu_title")),
+                )
+                .when(!columns.is_all_visible(), |header| {
+                    header.child(
+                        div()
+                            .id("connections-columns-reset")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(palette.accent)
+                            .hover(|style| style.bg(palette.accent_soft))
+                            .child(tr("connections.columns_reset"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reset_connection_columns(cx);
+                            })),
+                    )
+                }),
+        );
+
+    for (idx, col) in ConnectionColumn::ALL.into_iter().enumerate() {
+        let visible = columns.is_visible(col);
+        let locked_last = visible && visible_count <= 1;
+        menu_panel = menu_panel.child(
+            div()
+                .id(("connections-column-toggle", idx))
+                .h(px(28.0))
+                .px_2()
+                .rounded_sm()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .map(|row| {
+                    if locked_last {
+                        row.opacity(0.5)
+                    } else {
+                        row.cursor_pointer()
+                            .hover(|style| style.bg(palette.surface_alt))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_connection_column(col, cx);
+                            }))
+                    }
+                })
+                .child(if visible {
+                    icon(ICON_SQUARE_CHECK, palette.accent, 14.0)
+                } else {
+                    div()
+                        .size(px(14.0))
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(palette.border)
+                        .into_any_element()
+                })
+                .child(
+                    div()
+                        .text_color(if visible { palette.text } else { palette.muted })
+                        .when(visible, |el| el.font_medium())
+                        .child(column_label(col)),
+                ),
+        );
+    }
+
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(
+            div()
+                .id("connections-columns-trigger")
+                .h(px(32.0))
+                .px_2p5()
+                .rounded_sm()
+                .bg(palette.surface_alt)
+                .border_1()
+                .border_color(if open { palette.accent } else { palette.border })
+                .hover(|style| style.bg(palette.accent_soft))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_xs()
+                .font_medium()
+                .text_color(if open || !columns.is_all_visible() {
+                    palette.accent
+                } else {
+                    palette.text
+                })
+                // 展开时交给菜单面板的 on_mouse_down_out 关闭，避免同一点击先关后开。
+                .when(!open, |btn| {
+                    btn.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_connections_columns_dropdown(cx);
+                        }),
+                    )
+                })
+                .child(icon(
+                    ICON_EYE,
+                    if open || !columns.is_all_visible() {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    },
+                    13.0,
+                ))
+                .child(button_label)
+                .child(icon(ICON_CHEVRON_DOWN, palette.muted, 12.0)),
+        )
+        .when(open, |container| {
+            container.child(
+                div().absolute().top_full().right_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .offset(point(px(0.0), px(4.0)))
+                            .snap_to_window_with_margin(Edges::all(px(8.0)))
+                            .child(menu_panel),
+                    )
+                    .with_priority(1),
+                ),
+            )
+        })
         .into_any_element()
 }
 
@@ -596,89 +825,131 @@ fn connections_header(
     palette: Palette,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
+    let columns = app.config.connection_columns;
     div()
         .mt_3()
         .flex()
         .items_center()
-        .gap_3()
-        .px_3()
+        .gap_2()
+        .px_2p5()
         .h(px(34.0))
         .bg(palette.surface_alt)
         .text_xs()
-        .child(
-            sortable_header_cell(
-                "connections-sort-process",
-                tr("connections.process"),
-                ConnectionSortKey::Process,
-                app.connections_sort_key,
-                app.connections_sort_dir,
-                palette,
-                cx,
+        .when(columns.process, |row| {
+            row.child(
+                sortable_header_cell(
+                    "connections-sort-process",
+                    tr("connections.process"),
+                    ConnectionSortKey::Process,
+                    app.connections_sort_key,
+                    app.connections_sort_dir,
+                    palette,
+                    cx,
+                )
+                .w(px(90.0)),
             )
-            .w(px(110.0)),
-        )
-        .child(
-            sortable_header_cell(
-                "connections-sort-target",
-                tr("connections.target"),
-                ConnectionSortKey::Target,
-                app.connections_sort_key,
-                app.connections_sort_dir,
-                palette,
-                cx,
+        })
+        .when(columns.target, |row| {
+            row.child(
+                sortable_header_cell(
+                    "connections-sort-target",
+                    tr("connections.target"),
+                    ConnectionSortKey::Target,
+                    app.connections_sort_key,
+                    app.connections_sort_dir,
+                    palette,
+                    cx,
+                )
+                .flex_1()
+                .min_w_0(),
             )
-            .flex_1()
-            .min_w_0(),
-        )
-        .child(
-            sortable_header_cell(
-                "connections-sort-chain",
-                tr("connections.chain"),
-                ConnectionSortKey::Chain,
-                app.connections_sort_key,
-                app.connections_sort_dir,
-                palette,
-                cx,
+        })
+        .when(columns.chain, |row| {
+            row.child(
+                sortable_header_cell(
+                    "connections-sort-chain",
+                    tr("connections.chain"),
+                    ConnectionSortKey::Chain,
+                    app.connections_sort_key,
+                    app.connections_sort_dir,
+                    palette,
+                    cx,
+                )
+                .w(px(72.0)),
             )
-            .w(px(80.0)),
-        )
-        .child(
-            sortable_header_cell(
-                "connections-sort-rule",
-                tr("connections.rule"),
-                ConnectionSortKey::Rule,
-                app.connections_sort_key,
-                app.connections_sort_dir,
-                palette,
-                cx,
+        })
+        .when(columns.rule, |row| {
+            row.child(
+                sortable_header_cell(
+                    "connections-sort-rule",
+                    tr("connections.rule"),
+                    ConnectionSortKey::Rule,
+                    app.connections_sort_key,
+                    app.connections_sort_dir,
+                    palette,
+                    cx,
+                )
+                .w(px(90.0)),
             )
-            .w(px(110.0)),
-        )
-        .child(
-            sortable_header_cell(
-                "connections-sort-download",
-                tr("connections.download"),
-                ConnectionSortKey::Download,
-                app.connections_sort_key,
-                app.connections_sort_dir,
-                palette,
-                cx,
+        })
+        .when(columns.download_speed, |row| {
+            row.child(
+                sortable_header_cell(
+                    "connections-sort-download-speed",
+                    tr("connections.download_speed"),
+                    ConnectionSortKey::DownloadSpeed,
+                    app.connections_sort_key,
+                    app.connections_sort_dir,
+                    palette,
+                    cx,
+                )
+                .w(px(78.0)),
             )
-            .w(px(76.0)),
-        )
-        .child(
-            sortable_header_cell(
-                "connections-sort-upload",
-                tr("connections.upload"),
-                ConnectionSortKey::Upload,
-                app.connections_sort_key,
-                app.connections_sort_dir,
-                palette,
-                cx,
+        })
+        .when(columns.upload_speed, |row| {
+            row.child(
+                sortable_header_cell(
+                    "connections-sort-upload-speed",
+                    tr("connections.upload_speed"),
+                    ConnectionSortKey::UploadSpeed,
+                    app.connections_sort_key,
+                    app.connections_sort_dir,
+                    palette,
+                    cx,
+                )
+                .w(px(78.0)),
             )
-            .w(px(76.0)),
-        )
-        .child(div().w(px(36.0)))
+        })
+        .when(columns.download, |row| {
+            row.child(
+                sortable_header_cell(
+                    "connections-sort-download",
+                    tr("connections.download"),
+                    ConnectionSortKey::Download,
+                    app.connections_sort_key,
+                    app.connections_sort_dir,
+                    palette,
+                    cx,
+                )
+                .w(px(68.0)),
+            )
+        })
+        .when(columns.upload, |row| {
+            row.child(
+                sortable_header_cell(
+                    "connections-sort-upload",
+                    tr("connections.upload"),
+                    ConnectionSortKey::Upload,
+                    app.connections_sort_key,
+                    app.connections_sort_dir,
+                    palette,
+                    cx,
+                )
+                .w(px(68.0)),
+            )
+        })
+        .when(!columns.target, |row| row.child(div().flex_1()))
+        .child(div().w(px(28.0)))
         .into_any_element()
 }
 
@@ -791,81 +1062,133 @@ fn connections_no_matches(palette: Palette, cx: &mut Context<PureClash>) -> AnyE
 
 pub(super) fn connection_row(
     connection: &ConnectionItem,
+    columns: ConnectionColumns,
     palette: Palette,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
-    let process = if connection.metadata.process.is_empty() {
-        "—".to_owned()
-    } else {
+    let has_process = !connection.metadata.process.is_empty();
+    let process = if has_process {
         connection.metadata.process.clone()
+    } else {
+        "—".to_owned()
     };
     let target = connection.target();
+    let chain = connection.chain().to_owned();
     let rule = connection.rule_label();
     div()
         .min_h(px(52.0))
-        .px_3()
+        .px_2p5()
         .flex()
         .items_center()
-        .gap_3()
+        .gap_2()
         .border_b_1()
         .border_color(palette.border)
         .hover(|style| style.bg(palette.surface_alt))
         .text_xs()
-        .child(
-            div()
-                .w(px(110.0))
-                .text_color(palette.text)
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(process),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!(
-                    "connection-target-{}",
-                    connection.id
-                )))
-                .flex_1()
-                .min_w_0()
-                .text_color(palette.text)
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .tooltip(connection_tooltip(target.clone(), palette))
-                .child(SharedString::from(target)),
-        )
-        .child(
-            div()
-                .w(px(80.0))
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(palette.muted)
-                .child(SharedString::from(connection.chain().to_owned())),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!(
-                    "connection-rule-{}",
-                    connection.id
-                )))
-                .w(px(110.0))
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(palette.muted)
-                .tooltip(connection_tooltip(rule.clone(), palette))
-                .child(SharedString::from(rule)),
-        )
-        .child(
-            div()
-                .w(px(76.0))
-                .text_color(palette.muted)
-                .child(SharedString::from(format_bytes(connection.download))),
-        )
-        .child(
-            div()
-                .w(px(76.0))
-                .text_color(palette.muted)
-                .child(SharedString::from(format_bytes(connection.upload))),
-        )
+        .when(columns.process, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "connection-process-{}",
+                        connection.id
+                    )))
+                    .w(px(90.0))
+                    .text_color(palette.text)
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .when(has_process, |cell| {
+                        cell.tooltip(connection_tooltip(process.clone(), palette))
+                    })
+                    .child(process),
+            )
+        })
+        .when(columns.target, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "connection-target-{}",
+                        connection.id
+                    )))
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(palette.text)
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .tooltip(connection_tooltip(target.clone(), palette))
+                    .child(SharedString::from(target)),
+            )
+        })
+        .when(columns.chain, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "connection-chain-{}",
+                        connection.id
+                    )))
+                    .w(px(72.0))
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(palette.muted)
+                    .tooltip(connection_tooltip(chain.clone(), palette))
+                    .child(SharedString::from(chain)),
+            )
+        })
+        .when(columns.rule, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "connection-rule-{}",
+                        connection.id
+                    )))
+                    .w(px(90.0))
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(palette.muted)
+                    .tooltip(connection_tooltip(rule.clone(), palette))
+                    .child(SharedString::from(rule)),
+            )
+        })
+        .when(columns.download_speed, |row| {
+            row.child(
+                div()
+                    .w(px(78.0))
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(palette.muted)
+                    .child(SharedString::from(format_speed(connection.download_speed))),
+            )
+        })
+        .when(columns.upload_speed, |row| {
+            row.child(
+                div()
+                    .w(px(78.0))
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(palette.muted)
+                    .child(SharedString::from(format_speed(connection.upload_speed))),
+            )
+        })
+        .when(columns.download, |row| {
+            row.child(
+                div()
+                    .w(px(68.0))
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(palette.muted)
+                    .child(SharedString::from(format_bytes(connection.download))),
+            )
+        })
+        .when(columns.upload, |row| {
+            row.child(
+                div()
+                    .w(px(68.0))
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(palette.muted)
+                    .child(SharedString::from(format_bytes(connection.upload))),
+            )
+        })
+        .when(!columns.target, |row| row.child(div().flex_1()))
         .child({
             let id = connection.id.clone();
             div()
@@ -873,7 +1196,7 @@ pub(super) fn connection_row(
                     "connection-close-{}",
                     connection.id
                 )))
-                .w(px(36.0))
+                .w(px(28.0))
                 .flex()
                 .justify_center()
                 .cursor_pointer()
@@ -919,6 +1242,8 @@ mod tests {
                 destination_port: "443".to_owned(),
                 process: process.to_owned(),
             },
+            download_speed: 0,
+            upload_speed: 0,
         }
     }
 
@@ -934,6 +1259,23 @@ mod tests {
         let (k, d) = toggle_sort(k, d, ConnectionSortKey::Download);
         assert_eq!((k, d), (ConnectionSortKey::Download, SortDirection::Asc));
         let (k, d) = toggle_sort(k, d, ConnectionSortKey::Download);
+        assert_eq!((k, d), (ConnectionSortKey::Default, SortDirection::Desc));
+
+        let (k, d) = toggle_sort(
+            ConnectionSortKey::Default,
+            SortDirection::Desc,
+            ConnectionSortKey::DownloadSpeed,
+        );
+        assert_eq!(
+            (k, d),
+            (ConnectionSortKey::DownloadSpeed, SortDirection::Desc)
+        );
+        let (k, d) = toggle_sort(k, d, ConnectionSortKey::DownloadSpeed);
+        assert_eq!(
+            (k, d),
+            (ConnectionSortKey::DownloadSpeed, SortDirection::Asc)
+        );
+        let (k, d) = toggle_sort(k, d, ConnectionSortKey::DownloadSpeed);
         assert_eq!((k, d), (ConnectionSortKey::Default, SortDirection::Desc));
 
         // 文本列首次升序 -> 降序 -> 回到默认序。
@@ -1087,6 +1429,50 @@ mod tests {
         );
         assert_eq!(
             by_target_asc
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["2", "3", "1"]
+        );
+    }
+
+    #[test]
+    fn sorting_supports_download_and_upload_speeds() {
+        let mut a = sample_connection("1", "curl", "a.com", "tcp", "HK", "Match", 1000, 100);
+        a.download_speed = 500;
+        a.upload_speed = 1200;
+        let mut b = sample_connection("2", "curl", "b.com", "tcp", "HK", "Match", 500, 200);
+        b.download_speed = 2000;
+        b.upload_speed = 300;
+        let mut c = sample_connection("3", "curl", "c.com", "tcp", "HK", "Match", 900, 300);
+        c.download_speed = 100;
+        c.upload_speed = 900;
+        let items = vec![a, b, c];
+
+        let by_dl_speed_desc = filter_and_sort_connections(
+            &items,
+            "",
+            ConnectionNetworkFilter::All,
+            ConnectionSortKey::DownloadSpeed,
+            SortDirection::Desc,
+        );
+        assert_eq!(
+            by_dl_speed_desc
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["2", "1", "3"]
+        );
+
+        let by_ul_speed_asc = filter_and_sort_connections(
+            &items,
+            "",
+            ConnectionNetworkFilter::All,
+            ConnectionSortKey::UploadSpeed,
+            SortDirection::Asc,
+        );
+        assert_eq!(
+            by_ul_speed_asc
                 .iter()
                 .map(|c| c.id.as_str())
                 .collect::<Vec<_>>(),

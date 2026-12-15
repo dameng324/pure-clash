@@ -29,9 +29,12 @@ mod linux_autostart_tests;
 pub(crate) mod tray;
 
 pub(crate) mod file;
+/// 本机活跃网卡 IPv4 地址枚举。
+pub(crate) mod network;
 /// 内核子进程的平台守护与终止策略；各平台提供同名 `KernelProcessGuard`。
 pub(crate) mod process_guard;
 
+pub(crate) use network::{NetworkInterfaceIp, list_lan_ipv4_interfaces};
 pub(crate) use process_guard::KernelProcessGuard;
 
 /// 当前用户登录自启的系统注册状态；以系统配置为准，不在 `app.json` 复制状态。

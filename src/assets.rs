@@ -24,6 +24,7 @@ pub(crate) const ICON_TERMINAL: &str = "icons/terminal.svg";
 pub(crate) const ICON_FILE_CODE: &str = "icons/file-code.svg";
 pub(crate) const ICON_SHIELD_CHECK: &str = "icons/shield-check.svg";
 pub(crate) const ICON_CIRCLE_CHECK: &str = "icons/circle-check.svg";
+pub(crate) const ICON_SQUARE_CHECK: &str = "icons/square-check-big.svg";
 pub(crate) const ICON_PAPERCLIP: &str = "icons/paperclip.svg";
 pub(crate) const ICON_SEND: &str = "icons/send.svg";
 pub(crate) const ICON_STOP: &str = "icons/square.svg";
@@ -67,6 +68,7 @@ impl AssetSource for Assets {
             ICON_FILE_CODE => include_bytes!("../assets/icons/file-code.svg"),
             ICON_SHIELD_CHECK => include_bytes!("../assets/icons/shield-check.svg"),
             ICON_CIRCLE_CHECK => include_bytes!("../assets/icons/circle-check.svg"),
+            ICON_SQUARE_CHECK => include_bytes!("../assets/icons/square-check-big.svg"),
             ICON_PAPERCLIP => include_bytes!("../assets/icons/paperclip.svg"),
             ICON_SEND => include_bytes!("../assets/icons/send.svg"),
             ICON_STOP => include_bytes!("../assets/icons/square.svg"),
@@ -104,6 +106,7 @@ impl AssetSource for Assets {
             ICON_FILE_CODE.into(),
             ICON_SHIELD_CHECK.into(),
             ICON_CIRCLE_CHECK.into(),
+            ICON_SQUARE_CHECK.into(),
             ICON_PAPERCLIP.into(),
             ICON_SEND.into(),
             ICON_STOP.into(),

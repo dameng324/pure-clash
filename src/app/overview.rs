@@ -552,11 +552,12 @@ fn render_recent_connections(
             ]
         } else {
             // 最新建立的三条连接；完整列表见连接页。
+            let overview_columns = crate::config::ConnectionColumns::overview_compact();
             app.connections
                 .iter()
                 .rev()
                 .take(3)
-                .map(|connection| connection_row(connection, palette, cx))
+                .map(|connection| connection_row(connection, overview_columns, palette, cx))
                 .collect()
         })
         .into_any_element()
