@@ -23,7 +23,7 @@ A clean, fast native desktop client for [Mihomo](https://github.com/MetaCubeX/mi
 ## Features
 
 - **Profiles & subscriptions** — Built-in DIRECT default profile, URL subscriptions with scheduled auto-updates, local YAML import, custom ordering, inline editing, and external default-editor modification with one-click validation & apply
-- **Proxies & latency testing** — Grouped proxy selection, live Rule / Global / Direct switching, remembered mode and node choices, and per-node or per-group delay tests
+- **Proxies & latency testing** — Grouped proxy selection (auto-switching to a side-tab layout when over 3 groups), compact single-row Rule / Global / Direct mode tabs, remembered mode and node choices, and per-node or per-group delay tests
 - **Connections & traffic** — Live connection list with search, TCP/UDP filtering, column sorting, per-connection upload/download speeds, toggleable column visibility, pause/resume inspection, close single or all connections, and real-time speed overview
 - **Runtime config & directory shortcuts** — Read-only active `runtime.yaml` section in Settings with YAML syntax highlighting, search, and copy, plus one-click directory opening
 - **Editable inbound & proxy command copy** — Directly configure listen scope (`127.0.0.1` / LAN), protocol (`Mixed` / `HTTP` / `SOCKS`), and port, choose a LAN interface IP when in LAN mode, and copy terminal proxy commands for PowerShell, CMD, Bash, Fish, and Nushell

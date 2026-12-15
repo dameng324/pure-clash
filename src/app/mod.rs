@@ -55,6 +55,12 @@ const PROXY_AUTO_EXPAND_NODE_BUDGET: usize = 120;
 /// 代理节点卡片一行展示的列数。
 const PROXY_NODE_COLUMNS: u16 = 3;
 
+/// 代理组数量超过该阈值时切换为侧边标签页布局，避免大量分组竖向堆叠过长。
+const PROXY_SIDE_TAB_THRESHOLD: usize = 3;
+
+/// 侧边标签页布局下右侧详情区较窄，节点网格改用两列以保留足够名称宽度。
+const PROXY_SIDE_TAB_NODE_COLUMNS: u16 = 2;
+
 /// 展开分组单页渲染的节点数上限；大分组通过“显示更多”分页浏览，
 /// 让单次布局量有硬上界，同时滚动只保留页面一层。
 const PROXY_NODE_PAGE_SIZE: usize = 30;
@@ -367,6 +373,8 @@ pub(crate) struct PureClash {
     group_expanded: std::collections::HashMap<String, bool>,
     /// 分组已翻页渲染的节点数（组名 → 数量）；未记录的组只渲染首页。
     group_page: std::collections::HashMap<String, usize>,
+    /// 代理组超过 3 组时侧边标签栏当前选中的分组名；未记录或已失效时回退首组。
+    selected_proxy_group: Option<String>,
     /// 节点接入信息（协议/服务器/端口），来自 runtime.yaml，按节点名索引。
     node_endpoints: std::collections::HashMap<String, NodeEndpoint>,
     /// 概览页服务器地址是否明文展示；默认打码，眼睛图标切换。
@@ -598,6 +606,7 @@ impl PureClash {
             node_sort_by_delay: false,
             group_expanded: std::collections::HashMap::new(),
             group_page: std::collections::HashMap::new(),
+            selected_proxy_group: None,
             node_endpoints: std::collections::HashMap::new(),
             server_visible: false,
             startup_update_checked: false,
@@ -2294,6 +2303,15 @@ impl PureClash {
             self.group_expanded.insert(name, expanded);
             cx.notify();
         }
+    }
+
+    /// 切换侧边标签栏中选中的代理组。
+    fn select_proxy_group(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.selected_proxy_group.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        self.selected_proxy_group = Some(name);
+        cx.notify();
     }
 
     /// 分组当前渲染的节点数：默认首页，点过“显示更多”后按页累加。

@@ -1,6 +1,6 @@
-//! 代理页：运行模式切换、策略分组折叠列表与节点选择。
+//! 代理页：紧凑运行模式切换、策略分组列表（超过 3 组时切换为侧边标签页）与节点选择。
 
-use gpui::{AnyElement, Context, SharedString, Styled, div, px};
+use gpui::{AnyElement, Context, Rgba, SharedString, Styled, div, px};
 use rust_i18n::t;
 
 use super::*;
@@ -8,15 +8,15 @@ use crate::assets::{ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CIRCLE_CHECK, IC
 use crate::mihomo::controller::{GroupSnapshot, NodeSnapshot};
 use crate::theme::{FontWeightExt, Palette};
 
-/// 节点全名提示独立于卡片布局，避免完整文本撑宽三列网格。
-struct NodeNameTooltip {
-    /// 原始节点名称，不使用界面中的省略文本。
-    name: SharedString,
+/// 节点全名及标签提示独立于卡片布局，避免完整文本撑宽网格或标签栏。
+struct ProxyTextTooltip {
+    /// 原始完整文本，不使用界面中的省略文本。
+    text: SharedString,
     /// 与触发提示的页面保持一致的主题配色。
     palette: Palette,
 }
 
-impl Render for NodeNameTooltip {
+impl Render for ProxyTextTooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         crate::platform::apply_ui_font(
             div()
@@ -32,20 +32,20 @@ impl Render for NodeNameTooltip {
                 .text_color(self.palette.text)
                 // 提示允许换行且不截断，让超长名称也能完整阅读。
                 .whitespace_normal()
-                .child(self.name.clone()),
+                .child(self.text.clone()),
         )
     }
 }
 
 /// 由 GPUI 管理悬浮延迟和关闭时机，仅在实际显示提示时创建实体。
-fn node_name_tooltip(
-    name: String,
+fn proxy_text_tooltip(
+    text: impl Into<SharedString>,
     palette: Palette,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
-    let name = SharedString::from(name);
+    let text = text.into();
     move |_, cx| {
-        cx.new(|_| NodeNameTooltip {
-            name: name.clone(),
+        cx.new(|_| ProxyTextTooltip {
+            text: text.clone(),
             palette,
         })
         .into()
@@ -77,6 +77,21 @@ pub(super) fn group_auto_expanded(groups: &[GroupSnapshot], name: &str) -> bool 
     false
 }
 
+/// 代理组数量超过阈值（3 组）时改用侧边标签页展示，避免长列表频繁滚动。
+fn use_side_tabs(group_count: usize) -> bool {
+    group_count > PROXY_SIDE_TAB_THRESHOLD
+}
+
+/// 解析侧边标签页当前应展示的代理组下标；已选中名称失效时回退至首组。
+fn active_proxy_group_index(groups: &[GroupSnapshot], selected: Option<&str>) -> Option<usize> {
+    if groups.is_empty() {
+        return None;
+    }
+    selected
+        .and_then(|name| groups.iter().position(|group| group.name == name))
+        .or(Some(0))
+}
+
 pub(super) fn render_proxies(
     app: &PureClash,
     palette: Palette,
@@ -89,145 +104,217 @@ pub(super) fn render_proxies(
         .when_some(app.proxy_error.as_ref(), |page, error| {
             page.child(super::overview::integration_error_banner(error, palette))
         })
+        .child(render_mode_card(app, mode_available, palette, cx))
+        .child(if app.groups.is_empty() {
+            // 内核未运行或尚未拉到分组时展示引导空态。
+            empty_groups_hint(app.proxies_loading, palette)
+        } else if app.mode == ProxyMode::Direct {
+            // 直连模式不经过任何代理节点，分组列表没有操作意义，展示提示。
+            direct_mode_hint(palette)
+        } else if use_side_tabs(app.groups.len()) {
+            render_side_tab_groups(app, palette, cx)
+        } else {
+            div()
+                .mt_4()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .children(app.groups.iter().enumerate().map(|(index, group)| {
+                    let expanded = app.group_expanded(group);
+                    let rendered = app.group_rendered_count(group);
+                    proxy_group_panel(index, group, expanded, rendered, app, palette, cx)
+                }))
+                .into_any_element()
+        })
+        .into_any_element()
+}
+
+/// 紧凑单行运行模式卡片：左侧标题说明，右侧依次放置排序、刷新和三段式模式标签页。
+fn render_mode_card(
+    app: &PureClash,
+    mode_available: bool,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    div()
+        .px_4()
+        .py_3()
+        .rounded_md()
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
         .child(
             div()
-                .p_4()
-                .rounded_md()
-                .bg(palette.surface)
-                .border_1()
-                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
                 .child(
                     div()
+                        .min_w_0()
+                        .flex_1()
                         .flex()
-                        .items_start()
-                        .justify_between()
-                        .child(section_heading(
-                            tr("proxy.mode_title"),
-                            tr("proxy.mode_detail"),
-                            ICON_GIT_BRANCH,
-                            palette,
-                        ))
+                        .items_center()
+                        .gap_3()
                         .child(
                             div()
+                                .size_8()
+                                .flex_none()
+                                .rounded_sm()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .justify_center()
+                                .bg(palette.accent_soft)
+                                .child(icon(ICON_GIT_BRANCH, palette.accent, 16.0)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
                                 .child(
                                     div()
-                                        .id("proxies-sort")
-                                        .px_3()
-                                        .h(px(28.0))
-                                        .rounded_sm()
-                                        .flex()
-                                        .items_center()
-                                        .whitespace_nowrap()
-                                        .cursor_pointer()
-                                        .bg(if app.node_sort_by_delay {
-                                            palette.accent_soft
-                                        } else {
-                                            palette.surface_alt
-                                        })
-                                        .text_xs()
-                                        .text_color(if app.node_sort_by_delay {
-                                            palette.accent
-                                        } else {
-                                            palette.muted
-                                        })
-                                        .child(tr(if app.node_sort_by_delay {
-                                            "proxy.sort_delay"
-                                        } else {
-                                            "proxy.sort_default"
-                                        }))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            // 只切换展示方式，保留分组展开状态、已加载数量和当前选择。
-                                            this.node_sort_by_delay = !this.node_sort_by_delay;
-                                            cx.notify();
-                                        })),
+                                        .truncate()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(palette.text)
+                                        .child(tr("proxy.mode_title")),
                                 )
                                 .child(
                                     div()
-                                        .id("proxies-refresh")
-                                        .px_3()
-                                        .h(px(28.0))
-                                        .rounded_sm()
-                                        .flex()
-                                        .items_center()
-                                        .map(|button| {
-                                            if mode_available {
-                                                button.cursor_pointer()
-                                            } else {
-                                                button.opacity(0.5)
-                                            }
-                                        })
-                                        .bg(palette.surface_alt)
+                                        .mt_0p5()
+                                        .truncate()
                                         .text_xs()
                                         .text_color(palette.muted)
-                                        .child(tr("proxy.refresh"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.mihomo_running()
-                                                && !this.profile_actions_locked()
-                                            {
-                                                this.proxy_error = None;
-                                                this.fetch_runtime_state(cx);
-                                            }
-                                        })),
+                                        .child(tr("proxy.mode_detail")),
                                 ),
                         ),
                 )
                 .child(
-                    div().mt_3().flex().gap_2().children(
-                        [ProxyMode::Rule, ProxyMode::Global, ProxyMode::Direct]
-                            .into_iter()
-                            .map(|mode| mode_button(mode, app, mode_available, palette, cx)),
-                    ),
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("proxies-sort")
+                                .px_2p5()
+                                .h(px(32.0))
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
+                                .cursor_pointer()
+                                .bg(if app.node_sort_by_delay {
+                                    palette.accent_soft
+                                } else {
+                                    palette.surface_alt
+                                })
+                                .border_1()
+                                .border_color(if app.node_sort_by_delay {
+                                    palette.accent
+                                } else {
+                                    palette.border
+                                })
+                                .text_xs()
+                                .text_color(if app.node_sort_by_delay {
+                                    palette.accent
+                                } else {
+                                    palette.muted
+                                })
+                                .child(tr(if app.node_sort_by_delay {
+                                    "proxy.sort_delay"
+                                } else {
+                                    "proxy.sort_default"
+                                }))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    // 只切换展示方式，保留分组展开状态、已加载数量和当前选择。
+                                    this.node_sort_by_delay = !this.node_sort_by_delay;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("proxies-refresh")
+                                .px_2p5()
+                                .h(px(32.0))
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
+                                .map(|button| {
+                                    if mode_available {
+                                        button.cursor_pointer()
+                                    } else {
+                                        button.opacity(0.5)
+                                    }
+                                })
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(tr("proxy.refresh"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.mihomo_running() && !this.profile_actions_locked() {
+                                        this.proxy_error = None;
+                                        this.fetch_runtime_state(cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .mx_0p5()
+                                .h_4()
+                                .border_l_1()
+                                .border_color(palette.border),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .p_0p5()
+                                .rounded_sm()
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .opacity(if mode_available { 1.0 } else { 0.5 })
+                                .children(
+                                    [ProxyMode::Rule, ProxyMode::Global, ProxyMode::Direct]
+                                        .into_iter()
+                                        .map(|mode| {
+                                            mode_tab(mode, app, mode_available, palette, cx)
+                                        }),
+                                ),
+                        ),
                 ),
         )
-        .children(if app.groups.is_empty() {
-            // 内核未运行或尚未拉到分组时展示引导空态。
-            vec![
-                div()
-                    .mt_4()
-                    .p_8()
-                    .rounded_md()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .bg(palette.surface)
-                    .border_1()
-                    .border_color(palette.border)
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(palette.text)
-                            .child(if app.proxies_loading {
-                                tr("proxy.loading")
-                            } else {
-                                tr("proxy.empty_title")
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.muted)
-                            .child(tr("proxy.empty_detail")),
-                    )
-                    .into_any_element(),
-            ]
-        } else if app.mode == ProxyMode::Direct {
-            // 直连模式不经过任何代理节点，分组列表没有操作意义，展示提示。
-            vec![direct_mode_hint(palette)]
+        .into_any_element()
+}
+
+fn empty_groups_hint(loading: bool, palette: Palette) -> AnyElement {
+    div()
+        .mt_4()
+        .p_8()
+        .rounded_md()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
+        .child(div().text_sm().text_color(palette.text).child(if loading {
+            tr("proxy.loading")
         } else {
-            app.groups
-                .iter()
-                .enumerate()
-                .map(|(index, group)| {
-                    let expanded = app.group_expanded(group);
-                    let rendered = app.group_rendered_count(group);
-                    proxy_group_panel(index, group, expanded, rendered, app, palette, cx)
-                })
-                .collect()
-        })
+            tr("proxy.empty_title")
+        }))
+        .child(
+            div()
+                .text_xs()
+                .text_color(palette.muted)
+                .child(tr("proxy.empty_detail")),
+        )
         .into_any_element()
 }
 
@@ -259,7 +346,7 @@ fn direct_mode_hint(palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn mode_button(
+fn mode_tab(
     mode: ProxyMode,
     app: &PureClash,
     available: bool,
@@ -267,46 +354,246 @@ fn mode_button(
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
     let active = mode == app.mode;
+    let id = match mode {
+        ProxyMode::Rule => "proxy-mode-rule",
+        ProxyMode::Global => "proxy-mode-global",
+        ProxyMode::Direct => "proxy-mode-direct",
+    };
     div()
-        .id(mode.label())
-        .map(|button| {
-            if available {
-                button.cursor_pointer()
-            } else {
-                button.opacity(0.5)
-            }
+        .id(id)
+        .h(px(26.0))
+        .px_3()
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .text_xs()
+        .font_medium()
+        .bg(if active {
+            palette.surface
+        } else {
+            palette.surface_alt
         })
-        .flex_1()
-        .min_h(px(56.0))
-        .p_3()
+        .text_color(if active {
+            palette.accent
+        } else {
+            palette.muted
+        })
+        .tooltip(proxy_text_tooltip(mode.detail(), palette))
+        .when(!active && available, |tab| {
+            tab.hover(|style| style.text_color(palette.text))
+        })
+        .when(available, |tab| {
+            tab.cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
+        })
+        .child(mode.label())
+        .into_any_element()
+}
+
+/// 超过 3 个代理组时的侧边标签页布局：左侧分组导航栏，右侧当前选中分组的节点网格。
+fn render_side_tab_groups(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let Some(active_index) =
+        active_proxy_group_index(&app.groups, app.selected_proxy_group.as_deref())
+    else {
+        return empty_groups_hint(app.proxies_loading, palette);
+    };
+    let active_group = &app.groups[active_index];
+
+    div()
+        .mt_4()
+        .flex()
+        .items_start()
+        .gap_4()
+        .child(
+            div()
+                .w(px(210.0))
+                .flex_none()
+                .p_2()
+                .rounded_md()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(app.groups.iter().enumerate().map(|(index, group)| {
+                    proxy_group_tab(index, group, index == active_index, palette, cx)
+                })),
+        )
+        .child(div().flex_1().min_w_0().child(proxy_group_detail_panel(
+            active_index,
+            active_group,
+            app,
+            palette,
+            cx,
+        )))
+        .into_any_element()
+}
+
+fn proxy_group_tab(
+    group_index: usize,
+    group: &GroupSnapshot,
+    active: bool,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let group_name = group.name.clone();
+    let subtitle = if group.now.is_empty() {
+        tr(group_kind_label(group))
+    } else {
+        SharedString::from(group.now.clone())
+    };
+    let tooltip_text = if group.now.is_empty() {
+        group.name.clone()
+    } else {
+        format!("{} · {}", group.name, group.now)
+    };
+
+    div()
+        .id(SharedString::from(format!("proxy-group-tab-{group_index}")))
+        .px_3()
+        .py_2()
         .rounded_sm()
         .cursor_pointer()
+        .flex()
+        .flex_col()
+        .gap_1()
         .bg(if active {
             palette.accent_soft
         } else {
-            palette.surface_alt
+            palette.surface
         })
         .border_1()
         .border_color(if active {
             palette.accent
         } else {
-            palette.border
+            Rgba {
+                a: 0.0,
+                ..palette.surface
+            }
         })
+        .when(!active, |tab| {
+            tab.hover(|style| style.bg(palette.surface_alt))
+        })
+        .tooltip(proxy_text_tooltip(tooltip_text, palette))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.select_proxy_group(group_name.clone(), cx);
+        }))
         .child(
             div()
-                .text_sm()
-                .font_medium()
-                .text_color(if active { palette.accent } else { palette.text })
-                .child(mode.label()),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(if active { palette.accent } else { palette.text })
+                        .child(group.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(if active {
+                            palette.accent
+                        } else {
+                            palette.muted
+                        })
+                        .child(group.nodes.len().to_string()),
+                ),
         )
         .child(
             div()
-                .mt_1()
+                .min_w_0()
+                .truncate()
                 .text_xs()
                 .text_color(palette.muted)
-                .child(mode.detail()),
+                .child(subtitle),
         )
-        .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
+        .into_any_element()
+}
+
+/// 侧边标签页右侧的分组详情卡片：始终展开展示当前选中分组的全部节点。
+fn proxy_group_detail_panel(
+    group_index: usize,
+    group: &GroupSnapshot,
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let rendered = app.group_rendered_count(group).min(group.nodes.len());
+    div()
+        .p_4()
+        .rounded_md()
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(palette.text)
+                                .child(group.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .px_2()
+                                .py(px(2.0))
+                                .rounded_sm()
+                                .bg(palette.surface_alt)
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(tr(group_kind_label(group))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(group_test_button(group_index, group, app, palette, cx))
+                        .child(div().text_xs().text_color(palette.muted).child(
+                            t!("proxy.nodes", count = group.nodes.len().to_string()).into_owned(),
+                        )),
+                ),
+        )
+        .child(group_nodes_section(
+            group_index,
+            group,
+            rendered,
+            PROXY_SIDE_TAB_NODE_COLUMNS,
+            app,
+            palette,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -320,12 +607,6 @@ fn proxy_group_panel(
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
     let group_name = group.name.clone();
-    let test_name = group.name.clone();
-    let more_source = group.name.clone();
-    let group_testing = group
-        .nodes
-        .iter()
-        .any(|node| app.delay_testing.contains(&node.name));
     div()
         .p_4()
         .rounded_md()
@@ -371,37 +652,7 @@ fn proxy_group_panel(
                         .flex()
                         .items_center()
                         .gap_2()
-                        // 整组测速：一次请求更新组内全部节点延迟。
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("proxy-test-{group_index}")))
-                                .px_2()
-                                .py(px(3.0))
-                                .rounded_sm()
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .bg(palette.surface_alt)
-                                .text_xs()
-                                .text_color(if group_testing {
-                                    palette.accent
-                                } else {
-                                    palette.muted
-                                })
-                                .child(if group_testing {
-                                    tr("proxy.testing")
-                                } else {
-                                    tr("proxy.test")
-                                })
-                                .on_click({
-                                    let name = test_name.clone();
-                                    cx.listener(move |this, _, _, cx| {
-                                        // 测速是独立操作，不向标题栏冒泡触发折叠。
-                                        cx.stop_propagation();
-                                        this.test_group_delay(name.clone(), cx);
-                                    })
-                                }),
-                        )
+                        .child(group_test_button(group_index, group, app, palette, cx))
                         .children((!expanded && !group.now.is_empty()).then(|| {
                             div()
                                 .id(SharedString::from(format!("proxy-current-{group_index}")))
@@ -409,7 +660,7 @@ fn proxy_group_panel(
                                 .truncate()
                                 .text_xs()
                                 .text_color(palette.muted)
-                                .tooltip(node_name_tooltip(group.now.clone(), palette))
+                                .tooltip(proxy_text_tooltip(group.now.clone(), palette))
                                 .child(group.now.clone())
                         }))
                         .child(div().text_xs().text_color(palette.muted).child(
@@ -429,53 +680,115 @@ fn proxy_group_panel(
         // 折叠时不渲染节点行；展开时按页渲染普通网格，剩余节点通过
         // “显示更多”加载，单次布局量有硬上界，滚动只保留页面一层。
         .children(expanded.then(|| {
-            let rendered = rendered.min(group.nodes.len());
-            // 先对整个分组排序再分页，确保最快节点即使原本在后续页也能显示在首页。
-            let indices = ordered_node_indices(&group.nodes, app.node_sort_by_delay, |node| {
-                app.node_delay(node).flatten()
-            });
-            let mut list = div().mt_3().child(
-                // 所有节点共用等宽列（minmax(0, 1fr)），避免逐行 Flex 被长名称
-                // 撑宽；末行不足三项时仍与上方列对齐，不拉伸剩余卡片。
-                div().grid().grid_cols(PROXY_NODE_COLUMNS).gap_2().children(
-                    indices.into_iter().take(rendered).map(|node_index| {
-                        proxy_node_row(
-                            group_index,
-                            node_index,
-                            &group.nodes[node_index],
-                            group.now.as_str(),
-                            app,
-                            palette,
-                            cx,
-                        )
-                    }),
-                ),
-            );
-            if rendered < group.nodes.len() {
-                let more_name = more_source.clone();
-                let remaining = group.nodes.len() - rendered;
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("proxy-more-{group_index}")))
-                        .mt_3()
-                        .h(px(32.0))
-                        .rounded_sm()
-                        .bg(palette.surface_alt)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(palette.muted)
-                        .child(t!("proxy.show_more", count = remaining.to_string()).into_owned())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.show_more_nodes(more_name.clone(), cx)
-                        })),
-                );
-            }
-            list
+            group_nodes_section(
+                group_index,
+                group,
+                rendered,
+                PROXY_NODE_COLUMNS,
+                app,
+                palette,
+                cx,
+            )
         }))
         .into_any_element()
+}
+
+/// 整组测速按钮：一次请求更新组内全部节点延迟。
+fn group_test_button(
+    group_index: usize,
+    group: &GroupSnapshot,
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let test_name = group.name.clone();
+    let group_testing = group
+        .nodes
+        .iter()
+        .any(|node| app.delay_testing.contains(&node.name));
+    div()
+        .id(SharedString::from(format!("proxy-test-{group_index}")))
+        .px_2()
+        .py(px(3.0))
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .bg(palette.surface_alt)
+        .text_xs()
+        .text_color(if group_testing {
+            palette.accent
+        } else {
+            palette.muted
+        })
+        .child(if group_testing {
+            tr("proxy.testing")
+        } else {
+            tr("proxy.test")
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            // 测速是独立操作，在折叠面板模式下不向标题栏冒泡触发折叠。
+            cx.stop_propagation();
+            this.test_group_delay(test_name.clone(), cx);
+        }))
+        .into_any_element()
+}
+
+fn group_nodes_section(
+    group_index: usize,
+    group: &GroupSnapshot,
+    rendered: usize,
+    columns: u16,
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let rendered = rendered.min(group.nodes.len());
+    // 先对整个分组排序再分页，确保最快节点即使原本在后续页也能显示在首页。
+    let indices = ordered_node_indices(&group.nodes, app.node_sort_by_delay, |node| {
+        app.node_delay(node).flatten()
+    });
+    let mut list =
+        div().mt_3().child(
+            // 所有节点共用等宽列（minmax(0, 1fr)），避免逐行 Flex 被长名称
+            // 撑宽；末行不足整行时仍与上方列对齐，不拉伸剩余卡片。
+            div().grid().grid_cols(columns).gap_2().children(
+                indices.into_iter().take(rendered).map(|node_index| {
+                    proxy_node_row(
+                        group_index,
+                        node_index,
+                        &group.nodes[node_index],
+                        group.now.as_str(),
+                        app,
+                        palette,
+                        cx,
+                    )
+                }),
+            ),
+        );
+    if rendered < group.nodes.len() {
+        let more_name = group.name.clone();
+        let remaining = group.nodes.len() - rendered;
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("proxy-more-{group_index}")))
+                .mt_3()
+                .h(px(32.0))
+                .rounded_sm()
+                .bg(palette.surface_alt)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(palette.muted)
+                .child(t!("proxy.show_more", count = remaining.to_string()).into_owned())
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.show_more_nodes(more_name.clone(), cx)),
+                ),
+        );
+    }
+    list.into_any_element()
 }
 
 /// 生成展示用的原始下标，避免排序改变节点点击目标、持久化选择或缺失节点回退顺序。
@@ -549,7 +862,7 @@ fn proxy_node_row(
                         .text_sm()
                         .font_medium()
                         .text_color(palette.text)
-                        .tooltip(node_name_tooltip(node.name.clone(), palette))
+                        .tooltip(proxy_text_tooltip(node.name.clone(), palette))
                         .child(node.name.clone()),
                 )
                 .child(
@@ -720,5 +1033,31 @@ mod tests {
         assert!(group_auto_expanded(&groups, "g5"));
         assert!(!group_auto_expanded(&groups, "g6"));
         assert!(!group_auto_expanded(&groups, "g7"));
+    }
+
+    #[test]
+    fn side_tabs_activate_only_when_more_than_three_groups() {
+        assert!(!use_side_tabs(0));
+        assert!(!use_side_tabs(1));
+        assert!(!use_side_tabs(2));
+        assert!(!use_side_tabs(3));
+        assert!(use_side_tabs(4));
+        assert!(use_side_tabs(8));
+    }
+
+    #[test]
+    fn active_side_tab_follows_selection_and_falls_back_to_first() {
+        assert_eq!(active_proxy_group_index(&[], None), None);
+        assert_eq!(active_proxy_group_index(&[], Some("香港")), None);
+
+        let groups = vec![
+            proxy_group("GLOBAL", 2),
+            proxy_group("香港", 4),
+            proxy_group("美国", 4),
+            proxy_group("日本", 4),
+        ];
+        assert_eq!(active_proxy_group_index(&groups, None), Some(0));
+        assert_eq!(active_proxy_group_index(&groups, Some("美国")), Some(2));
+        assert_eq!(active_proxy_group_index(&groups, Some("不存在")), Some(0));
     }
 }
