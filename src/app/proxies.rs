@@ -1,6 +1,6 @@
 //! 代理页：紧凑运行模式切换、策略分组列表（超过 3 组时切换为侧边标签页）与节点选择。
 
-use gpui::{AnyElement, Context, Rgba, SharedString, Styled, div, px};
+use gpui::{AnyElement, Context, SharedString, Styled, div, px, relative};
 use rust_i18n::t;
 
 use super::*;
@@ -92,14 +92,58 @@ fn active_proxy_group_index(groups: &[GroupSnapshot], selected: Option<&str>) ->
         .or(Some(0))
 }
 
+/// 侧边标签栏固定宽度（逻辑像素）。
+const PROXY_SIDE_TAB_WIDTH: f32 = 252.0;
+/// 节点卡片自适应宽度上下限与网格间距（逻辑像素），防止大屏/全屏下拉伸过宽或窄屏下挤压。
+const NODE_CARD_MIN_WIDTH: f32 = 220.0;
+const NODE_CARD_MAX_WIDTH: f32 = 300.0;
+const NODE_GRID_GAP: f32 = 8.0;
+/// 代理页左右外边距（p_6 = 24 * 2）、两栏间距（gap_4）、详情区与面板水平内边距及边框。
+const PROXY_PAGE_PAD_H: f32 = 48.0;
+const PROXY_SIDE_TAB_GAP: f32 = 16.0;
+const PROXY_DETAIL_PAD_H: f32 = 36.0; // pl_4 (16) + pr_5 (20)
+const PROXY_PANEL_PAD_H: f32 = 32.0; // p_4 (16 * 2)
+const PROXY_CARD_BORDER_H: f32 = 2.0;
+
+/// 根据可用网格宽度和卡片上下限计算每行列数，保证卡片既不过窄也不过宽。
+fn compute_node_grid_columns(available_width: f32) -> u16 {
+    if available_width <= 0.0 {
+        return 1;
+    }
+    let cols_for_max =
+        ((available_width + NODE_GRID_GAP) / (NODE_CARD_MAX_WIDTH + NODE_GRID_GAP)).ceil();
+    let max_cols_for_min =
+        ((available_width + NODE_GRID_GAP) / (NODE_CARD_MIN_WIDTH + NODE_GRID_GAP)).floor();
+    cols_for_max
+        .min(max_cols_for_min.max(1.0))
+        .max(1.0)
+        .min(u16::MAX as f32) as u16
+}
+
+fn node_grid_columns(viewport_width: f32, side_tabs: bool) -> u16 {
+    let overhead = if side_tabs {
+        super::sidebar::SIDEBAR_WIDTH
+            + PROXY_PAGE_PAD_H
+            + PROXY_SIDE_TAB_WIDTH
+            + PROXY_SIDE_TAB_GAP
+            + PROXY_DETAIL_PAD_H
+            + PROXY_CARD_BORDER_H
+    } else {
+        super::sidebar::SIDEBAR_WIDTH + PROXY_PAGE_PAD_H + PROXY_PANEL_PAD_H + PROXY_CARD_BORDER_H
+    };
+    compute_node_grid_columns(viewport_width - overhead)
+}
+
 pub(super) fn render_proxies(
     app: &PureClash,
     palette: Palette,
+    window: &Window,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
     // 配置更新与模式切换共用互斥，避免热重载把新模式覆盖回旧值。
     let mode_available = app.mihomo_running() && !app.profile_actions_locked();
     let side_tabs = app.proxies_uses_side_tabs();
+    let columns = node_grid_columns(f32::from(window.viewport_size().width), side_tabs);
     div()
         .p_6()
         .when(side_tabs, |page| page.flex_1().min_h_0().flex().flex_col())
@@ -122,7 +166,7 @@ pub(super) fn render_proxies(
             // 直连模式不经过任何代理节点，分组列表没有操作意义，展示提示。
             direct_mode_hint(palette)
         } else if side_tabs {
-            render_side_tab_groups(app, palette, cx)
+            render_side_tab_groups(app, columns, palette, cx)
         } else {
             div()
                 .mt_4()
@@ -132,7 +176,7 @@ pub(super) fn render_proxies(
                 .children(app.groups.iter().enumerate().map(|(index, group)| {
                     let expanded = app.group_expanded(group);
                     let rendered = app.group_rendered_count(group);
-                    proxy_group_panel(index, group, expanded, rendered, app, palette, cx)
+                    proxy_group_panel(index, group, expanded, rendered, columns, app, palette, cx)
                 }))
                 .into_any_element()
         })
@@ -405,6 +449,7 @@ fn mode_tab(
 /// 超过 3 个代理组时的侧边标签页布局：左侧分组导航栏与右侧节点详情各自在窗口高度内独立滚动。
 fn render_side_tab_groups(
     app: &PureClash,
+    columns: u16,
     palette: Palette,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
@@ -424,39 +469,83 @@ fn render_side_tab_groups(
         .gap_4()
         .child(
             div()
-                .id("proxy-group-tabs-scroll")
-                .w(px(210.0))
+                .relative()
+                .w(px(PROXY_SIDE_TAB_WIDTH))
                 .flex_none()
                 .max_h_full()
-                .overflow_y_scroll()
+                .flex()
+                .flex_col()
                 .rounded_md()
                 .bg(palette.surface)
                 .border_1()
                 .border_color(palette.border)
-                .child(div().p_2().flex().flex_col().gap_1().children(
-                    app.groups.iter().enumerate().map(|(index, group)| {
-                        proxy_group_tab(index, group, index == active_index, palette, cx)
-                    }),
+                .child(
+                    div()
+                        .id("proxy-group-tabs-scroll")
+                        .track_scroll(&app.proxy_tabs_scroll)
+                        .flex_initial()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .pl_1p5()
+                                // 右侧预留细滚动条空间，避免滑块遮挡已选节点文本。
+                                .pr_3p5()
+                                .py_1p5()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .children(app.groups.iter().enumerate().map(|(index, group)| {
+                                    proxy_group_tab(
+                                        index,
+                                        group,
+                                        index == active_index,
+                                        palette,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                )
+                .child(vertical_scrollbar(
+                    app.proxy_tabs_scroll.clone(),
+                    app.proxy_tabs_scrollbar.clone(),
+                    palette,
                 )),
         )
         .child(
             div()
-                .id("proxy-group-detail-scroll")
-                .track_scroll(&app.proxy_detail_scroll)
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .max_h_full()
-                .overflow_y_scroll()
+                .flex()
+                .flex_col()
                 .rounded_md()
                 .bg(palette.surface)
                 .border_1()
                 .border_color(palette.border)
-                .child(proxy_group_detail_panel(
-                    active_index,
-                    active_group,
-                    app,
+                .child(
+                    div()
+                        .id("proxy-group-detail-scroll")
+                        .track_scroll(&app.proxy_detail_scroll)
+                        .flex_initial()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .child(proxy_group_detail_panel(
+                            active_index,
+                            active_group,
+                            columns,
+                            app,
+                            palette,
+                            cx,
+                        )),
+                )
+                .child(vertical_scrollbar(
+                    app.proxy_detail_scroll.clone(),
+                    app.proxy_detail_scrollbar.clone(),
                     palette,
-                    cx,
                 )),
         )
         .into_any_element()
@@ -470,39 +559,33 @@ fn proxy_group_tab(
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
     let group_name = group.name.clone();
-    let subtitle = if group.now.is_empty() {
+    let current_node = if group.now.is_empty() {
         tr(group_kind_label(group))
     } else {
         SharedString::from(group.now.clone())
     };
     let tooltip_text = if group.now.is_empty() {
-        group.name.clone()
+        format!("{} · {}", group.name, tr(group_kind_label(group)))
     } else {
         format!("{} · {}", group.name, group.now)
     };
 
     div()
         .id(SharedString::from(format!("proxy-group-tab-{group_index}")))
+        // 行高与样式对齐主侧边栏导航项（38px 高、圆角软底激活态），保持整体风格一致。
+        .h(px(38.0))
+        .flex_none()
         .px_3()
-        .py_2()
         .rounded_sm()
         .cursor_pointer()
         .flex()
-        .flex_col()
-        .gap_1()
+        .items_center()
+        .justify_between()
+        .gap_2()
         .bg(if active {
             palette.accent_soft
         } else {
             palette.surface
-        })
-        .border_1()
-        .border_color(if active {
-            palette.accent
-        } else {
-            Rgba {
-                a: 0.0,
-                ..palette.surface
-            }
         })
         .when(!active, |tab| {
             tab.hover(|style| style.bg(palette.surface_alt))
@@ -513,39 +596,27 @@ fn proxy_group_tab(
         }))
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .text_sm()
-                        .font_medium()
-                        .text_color(if active { palette.accent } else { palette.text })
-                        .child(group.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(if active {
-                            palette.accent
-                        } else {
-                            palette.muted
-                        })
-                        .child(group.nodes.len().to_string()),
-                ),
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_sm()
+                .font_medium()
+                .text_color(if active { palette.accent } else { palette.text })
+                .child(group.name.clone()),
         )
         .child(
             div()
                 .min_w_0()
+                // 限制右侧当前节点最大占一半宽度，避免超长节点名把左侧组名完全挤掉。
+                .max_w(relative(0.5))
                 .truncate()
                 .text_xs()
-                .text_color(palette.muted)
-                .child(subtitle),
+                .text_color(if active {
+                    palette.accent
+                } else {
+                    palette.muted
+                })
+                .child(current_node),
         )
         .into_any_element()
 }
@@ -554,13 +625,17 @@ fn proxy_group_tab(
 fn proxy_group_detail_panel(
     group_index: usize,
     group: &GroupSnapshot,
+    columns: u16,
     app: &PureClash,
     palette: Palette,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
     let rendered = app.group_rendered_count(group).min(group.nodes.len());
     div()
-        .p_4()
+        .pl_4()
+        // 右侧预留细滚动条空间，避免滑块贴近或遮挡节点卡片右边框。
+        .pr_5()
+        .py_4()
         .child(
             div()
                 .flex()
@@ -611,7 +686,7 @@ fn proxy_group_detail_panel(
             group_index,
             group,
             rendered,
-            PROXY_SIDE_TAB_NODE_COLUMNS,
+            columns,
             app,
             palette,
             cx,
@@ -624,6 +699,7 @@ fn proxy_group_panel(
     group: &GroupSnapshot,
     expanded: bool,
     rendered: usize,
+    columns: u16,
     app: &PureClash,
     palette: Palette,
     cx: &mut Context<PureClash>,
@@ -701,17 +777,11 @@ fn proxy_group_panel(
         )
         // 折叠时不渲染节点行；展开时按页渲染普通网格，剩余节点通过
         // “显示更多”加载，单次布局量有硬上界，滚动只保留页面一层。
-        .children(expanded.then(|| {
-            group_nodes_section(
-                group_index,
-                group,
-                rendered,
-                PROXY_NODE_COLUMNS,
-                app,
-                palette,
-                cx,
-            )
-        }))
+        .children(
+            expanded.then(|| {
+                group_nodes_section(group_index, group, rendered, columns, app, palette, cx)
+            }),
+        )
         .into_any_element()
 }
 
@@ -848,12 +918,13 @@ fn proxy_node_row(
         )))
         // 卡片必须允许收缩，长名称只在内部省略，不能反过来撑大网格列。
         .min_w_0()
-        .min_h(px(48.0))
+        .min_h(px(52.0))
         .px_3()
+        .py_2()
         .rounded_sm()
         .flex()
         .items_center()
-        .gap_3()
+        .gap_2p5()
         .cursor_pointer()
         .bg(if selected {
             palette.accent_soft
@@ -889,7 +960,7 @@ fn proxy_node_row(
                 )
                 .child(
                     div()
-                        .mt_1()
+                        .mt_0p5()
                         .truncate()
                         .text_xs()
                         .text_color(palette.muted)
@@ -1081,5 +1152,21 @@ mod tests {
         assert_eq!(active_proxy_group_index(&groups, None), Some(0));
         assert_eq!(active_proxy_group_index(&groups, Some("美国")), Some(2));
         assert_eq!(active_proxy_group_index(&groups, Some("不存在")), Some(0));
+    }
+
+    #[test]
+    fn node_grid_columns_scale_within_card_width_bounds() {
+        assert_eq!(compute_node_grid_columns(0.0), 1);
+        assert_eq!(compute_node_grid_columns(326.0), 1);
+        // 1080px 默认窗口：侧边栏模式下可用宽 506px -> 2 列（每张 249px）。
+        assert_eq!(node_grid_columns(1080.0, true), 2);
+        // 1080px 默认窗口：普通模式下可用宽 778px -> 3 列（每张 254px）。
+        assert_eq!(node_grid_columns(1080.0, false), 3);
+        // 1280px / 1440px / 1920px / 2560px 全屏时自动增加列数，避免卡片拉长。
+        assert_eq!(node_grid_columns(1280.0, true), 3);
+        assert_eq!(node_grid_columns(1440.0, true), 3);
+        assert_eq!(node_grid_columns(1920.0, true), 5);
+        assert_eq!(node_grid_columns(2560.0, true), 7);
+        assert_eq!(node_grid_columns(1920.0, false), 6);
     }
 }

@@ -38,7 +38,7 @@ use crate::{
     profile,
     startup::StartupMode,
     theme::{FontWeightExt, Palette},
-    ui::TextInput,
+    ui::{TextInput, VerticalScrollbarState, vertical_scrollbar},
 };
 
 impl PureClash {
@@ -52,14 +52,8 @@ const PROXY_AUTO_COLLAPSE_NODES: usize = 30;
 /// 未手动操作时允许自动展开的节点总量上界；超出后其余分组默认折叠。
 const PROXY_AUTO_EXPAND_NODE_BUDGET: usize = 120;
 
-/// 代理节点卡片一行展示的列数。
-const PROXY_NODE_COLUMNS: u16 = 3;
-
 /// 代理组数量超过该阈值时切换为侧边标签页布局，避免大量分组竖向堆叠过长。
 const PROXY_SIDE_TAB_THRESHOLD: usize = 3;
-
-/// 侧边标签页布局下右侧详情区较窄，节点网格改用两列以保留足够名称宽度。
-const PROXY_SIDE_TAB_NODE_COLUMNS: u16 = 2;
 
 /// 展开分组单页渲染的节点数上限；大分组通过“显示更多”分页浏览，
 /// 让单次布局量有硬上界，同时滚动只保留页面一层。
@@ -375,8 +369,11 @@ pub(crate) struct PureClash {
     group_page: std::collections::HashMap<String, usize>,
     /// 代理组超过 3 组时侧边标签栏当前选中的分组名；未记录或已失效时回退首组。
     selected_proxy_group: Option<String>,
-    /// 侧边标签页模式下右侧分组详情区的滚动句柄；切换分组时自动回到顶部。
+    /// 侧边标签页模式下左侧分组标签栏与右侧节点详情区的滚动句柄与滚动条拖拽状态。
+    proxy_tabs_scroll: gpui::ScrollHandle,
+    proxy_tabs_scrollbar: VerticalScrollbarState,
     proxy_detail_scroll: gpui::ScrollHandle,
+    proxy_detail_scrollbar: VerticalScrollbarState,
     /// 节点接入信息（协议/服务器/端口），来自 runtime.yaml，按节点名索引。
     node_endpoints: std::collections::HashMap<String, NodeEndpoint>,
     /// 概览页服务器地址是否明文展示；默认打码，眼睛图标切换。
@@ -609,7 +606,10 @@ impl PureClash {
             group_expanded: std::collections::HashMap::new(),
             group_page: std::collections::HashMap::new(),
             selected_proxy_group: None,
+            proxy_tabs_scroll: gpui::ScrollHandle::new(),
+            proxy_tabs_scrollbar: VerticalScrollbarState::new(),
             proxy_detail_scroll: gpui::ScrollHandle::new(),
+            proxy_detail_scrollbar: VerticalScrollbarState::new(),
             node_endpoints: std::collections::HashMap::new(),
             server_visible: false,
             startup_update_checked: false,

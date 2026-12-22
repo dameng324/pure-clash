@@ -26,7 +26,7 @@ pub(super) fn render_page(
             .min_h_0()
             .flex()
             .flex_col()
-            .child(render_proxies(app, palette, cx))
+            .child(render_proxies(app, palette, window, cx))
             .into_any_element()
     } else {
         div()
@@ -36,7 +36,7 @@ pub(super) fn render_page(
             .overflow_y_scroll()
             .child(match app.page {
                 Page::Overview => render_overview(app, palette, cx),
-                Page::Proxies => render_proxies(app, palette, cx),
+                Page::Proxies => render_proxies(app, palette, window, cx),
                 Page::Connections => render_connections(app, palette, cx),
                 Page::Profiles => render_profiles(app, palette, cx),
                 Page::Settings => render_settings(app, palette, cx),

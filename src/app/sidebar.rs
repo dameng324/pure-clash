@@ -10,6 +10,9 @@ use super::*;
 use crate::assets::{ICON_INFO, ICON_REFRESH_CW, ICON_TERMINAL};
 use crate::theme::{FontWeightExt, Palette};
 
+/// 应用主侧边栏固定宽度（逻辑像素），供代理页估算可用网格宽度复用。
+pub(super) const SIDEBAR_WIDTH: f32 = 220.0;
+
 pub(super) fn render_sidebar(
     app: &PureClash,
     palette: Palette,
@@ -17,7 +20,7 @@ pub(super) fn render_sidebar(
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
     let sidebar = div()
-        .w(px(220.0))
+        .w(px(SIDEBAR_WIDTH))
         .h_full()
         .flex_none()
         .flex()
